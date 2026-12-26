@@ -72,11 +72,16 @@ static void mxt_mem_scan_run(const struct device *dev) {
 
 /* maXTouch holds CHG (open-drain, active low) asserted while there are
  * unread messages in the T5 message processor. Reading T44 gives the pending
- * message count, and reading each message from T5 acknowledges/de-asserts CHG.
- * Without draining T5, CHG stays low forever and GPIO_INT_EDGE_TO_ACTIVE never
- * fires again after the first touch.
+ * message count, and reading each message from T5 acknowledges/de-asserts CHG
+ * and yields the actual T100 touch coordinates.
+ *
+ * Multi-touch protocol:
+ *   MT_SLOT(slot), ABS_X, ABS_Y, ABS_Z(1=contact / 0=lift)
+ * for every slot whose contact or coordinates changed, then one sync.
+ * ABS_Z gives consumers per-finger lift state; BTN_TOUCH remains the
+ * aggregate transition strobe.
  */
-static void mxt_drain_messages(const struct device *dev) {
+static void mxt_report_data(const struct device *dev) {
     struct mxt_data *data = dev->data;
     if (!data->t44_message_count_address || !data->t5_message_processor_address) {
         return;
@@ -89,6 +94,8 @@ static void mxt_drain_messages(const struct device *dev) {
         return;
     }
 
+    struct mxt_touch *slots = data->touch;
+
     for (int i = 0; i < msg_count; i++) {
         struct mxt_message msg = {0};
         ret = mxt_seq_read(dev, data->t5_message_processor_address, &msg, sizeof(msg));
@@ -96,53 +103,33 @@ static void mxt_drain_messages(const struct device *dev) {
             LOG_ERR("Failed to drain message %d/%d: %d", i + 1, msg_count, ret);
             break;
         }
-        LOG_DBG("drained msg %d/%d: rid=%d data=%02X %02X %02X %02X %02X", i + 1, msg_count,
-                msg.report_id, msg.data[0], msg.data[1], msg.data[2], msg.data[3], msg.data[4]);
-    }
-}
 
-static void mxt_report_data(const struct device *dev) {
-    const struct mxt_config *config = dev->config;
-    struct mxt_data *data = dev->data;
-    int ret;
-
-    /* Capture the direct blocks are a live snapshot re-read on every CHG, so
-     * deduplicate before reporting, the way T100 would only emit on DOWN/MOVE/UP.
-     *
-     * Read two memory block directly found from probes with mxt_mem_scan_run()
-     * Status: bit 7 = lift-off/end of touch, low 7 bits = frame counter.
-     */
-
-    /* Multi-touch protocol:
-     *   MT_SLOT(slot), ABS_X, ABS_Y, ABS_Z(1=contact / 0=lift)
-     * for every slot whose contact or coordinates changed, then one sync.
-     * ABS_Z gives consumers per-finger lift state; BTN_TOUCH remains the
-     * aggregate transition strobe. A stationary touching finger emits no
-     * frame, so its ABS_Z=1 stays latched by the consumer until it lifts.
-     */
-    const uint16_t block_addr[2] = {0x017E, 0x0184};
-    struct mxt_touch *slots = data->touch;
-    bool any_touching = false;
-
-    for (int slot = 0; slot < 2; slot++) {
-        uint8_t raw[6] = {0};
-        if (mxt_seq_read(dev, block_addr[slot], raw, sizeof(raw)) != 0) {
+        int finger_idx = (int)msg.report_id - (int)data->t100_first_report_id - 2;
+        if (finger_idx < 0 || finger_idx >= 2) {
+            LOG_DBG("msg %d/%d: rid=%d data=%02X %02X %02X %02X %02X", i + 1, msg_count,
+                    msg.report_id, msg.data[0], msg.data[1], msg.data[2], msg.data[3], msg.data[4]);
             continue;
         }
-        uint16_t x = raw[1] | (raw[2] << 8);
-        uint16_t y = raw[3] | (raw[4] << 8);
-        bool touching = (raw[0] & 0x80) == 0 && (raw[0] & 0x7F) != 0;
-        bool changed = touching != slots[slot].touching ||
-                       (touching && (x != slots[slot].x || y != slots[slot].y));
-        if (changed) {
-            slots[slot].x = x;
-            slots[slot].y = y;
-            slots[slot].touching = touching;
-            slots[slot].pending = true;
+
+        enum t100_touch_event ev = msg.data[0] & 0xF;
+        if (ev != DOWN && ev != MOVE && ev != UP && ev != NO_EVENT) {
+            continue;
         }
-        any_touching |= touching;
-        LOG_DBG("direct%d: s=0x%02X x/y=%d,%d touch=%d pending=%d", slot, raw[0], x, y, touching,
-                slots[slot].pending);
+
+        uint16_t x = msg.data[1] + (msg.data[2] << 8);
+        uint16_t y = msg.data[3] + (msg.data[4] << 8);
+        bool touching = (ev != UP);
+
+        slots[finger_idx].x = x;
+        slots[finger_idx].y = y;
+        slots[finger_idx].touching = touching;
+        slots[finger_idx].pending = true;
+        LOG_DBG("T100 slot%d: ev=%d x/y=%d,%d touch=%d", finger_idx, ev, x, y, touching);
+    }
+
+    bool any_touching = false;
+    for (int slot = 0; slot < 2; slot++) {
+        any_touching |= slots[slot].touching;
     }
 
     /* Emit the key only on an aggregate touch-state transition, never on a coordinate move. */
@@ -183,9 +170,8 @@ static void mxt_work_cb(struct k_work *work) {
     mxt_mem_scan_run(data->dev);
 #endif
     mxt_report_data(data->dev);
-    mxt_drain_messages(data->dev);
 
-    /* Fallback: if CHG is still physically low after draining, poll at 50 Hz
+    /* Fallback: if CHG is still physically low after reading messages, poll at 50 Hz
      * until it releases so a stuck message cannot freeze touch reporting. */
     if (gpio_pin_get_raw(config->chg.port, config->chg.pin) == 0) {
         k_work_reschedule(&data->poll_work, K_MSEC(20));
@@ -546,7 +532,6 @@ static int mxt_init(const struct device *dev) {
 
     // Load any existing messages to clear them, ensure our edge interrupt will fire
     mxt_report_data(dev);
-    mxt_drain_messages(dev);
 
 #if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_DIAG_HEARTBEAT)
     k_work_init_delayable(&data->hb_work, mxt_heartbeat_cb);
