@@ -39,6 +39,13 @@ struct mxt_data {
     bool probe_direct_seen[2];
 #endif
 
+    /* Direct-block relative cursor output (1/4 sensor counts, remainder kept). */
+    uint16_t direct_last_x[2];
+    uint16_t direct_last_y[2];
+    bool direct_has_last[2];
+    int16_t rel_rem_x;
+    int16_t rel_rem_y;
+
 #if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_MEM_SCAN)
     /* Full address range to snapshot, derived from the object table. */
     uint16_t mem_scan_start;

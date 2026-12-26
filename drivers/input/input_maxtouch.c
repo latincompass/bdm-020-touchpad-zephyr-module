@@ -168,6 +168,32 @@ static bool mxt_report_data(const struct device *dev) {
         data->probe_direct_x[slot] = y;
         data->probe_direct_seen[slot] = true;
 #endif
+#if !defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
+        /* Proven xyprobe path: emit REL_X/REL_Y directly from the live
+         * coordinate snapshots, scaled to 1/4 (laptop touchpad speed) with
+         * remainder accumulation. No contact-flag gate, no gesture layer. */
+        if (data->direct_has_last[slot]) {
+            int32_t raw_dx = CLAMP((int32_t)x - (int32_t)data->direct_last_x[slot], -40, 40);
+            int32_t raw_dy = CLAMP((int32_t)y - (int32_t)data->direct_last_y[slot], -40, 40);
+            int32_t tx = raw_dx + data->rel_rem_x;
+            int32_t ty = raw_dy + data->rel_rem_y;
+            int16_t out_x = (int16_t)(tx / 4);
+            int16_t out_y = (int16_t)(ty / 4);
+            data->rel_rem_x = (int16_t)(tx - (int32_t)out_x * 4);
+            data->rel_rem_y = (int16_t)(ty - (int32_t)out_y * 4);
+            if (out_x != 0 || out_y != 0) {
+                if (out_x != 0) {
+                    input_report_rel(dev, INPUT_REL_X, out_x, out_y == 0, K_NO_WAIT);
+                }
+                if (out_y != 0) {
+                    input_report_rel(dev, INPUT_REL_Y, out_y, true, K_NO_WAIT);
+                }
+            }
+        }
+        data->direct_last_x[slot] = x;
+        data->direct_last_y[slot] = y;
+        data->direct_has_last[slot] = true;
+#endif
             bool lift = (raw[0] & 0x80) != 0;
             bool coord_changed = (x != slots[slot].x || y != slots[slot].y);
             /* The low-7-bit frame counter can stay 0 while a finger is down,
