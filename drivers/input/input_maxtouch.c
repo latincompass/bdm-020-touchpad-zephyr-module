@@ -70,6 +70,37 @@ static void mxt_mem_scan_run(const struct device *dev) {
 }
 #endif /* CONFIG_INPUT_MICROCHIP_MAXTOUCH_MEM_SCAN */
 
+/* maXTouch holds CHG (open-drain, active low) asserted while there are
+ * unread messages in the T5 message processor. Reading T44 gives the pending
+ * message count, and reading each message from T5 acknowledges/de-asserts CHG.
+ * Without draining T5, CHG stays low forever and GPIO_INT_EDGE_TO_ACTIVE never
+ * fires again after the first touch.
+ */
+static void mxt_drain_messages(const struct device *dev) {
+    struct mxt_data *data = dev->data;
+    if (!data->t44_message_count_address || !data->t5_message_processor_address) {
+        return;
+    }
+
+    uint8_t msg_count = 0;
+    int ret = mxt_seq_read(dev, data->t44_message_count_address, &msg_count, 1);
+    if (ret < 0) {
+        LOG_ERR("Failed to read message count: %d", ret);
+        return;
+    }
+
+    for (int i = 0; i < msg_count; i++) {
+        struct mxt_message msg = {0};
+        ret = mxt_seq_read(dev, data->t5_message_processor_address, &msg, sizeof(msg));
+        if (ret < 0) {
+            LOG_ERR("Failed to drain message %d/%d: %d", i + 1, msg_count, ret);
+            break;
+        }
+        LOG_DBG("drained msg %d/%d: rid=%d data=%02X %02X %02X %02X %02X", i + 1, msg_count,
+                msg.report_id, msg.data[0], msg.data[1], msg.data[2], msg.data[3], msg.data[4]);
+    }
+}
+
 static void mxt_report_data(const struct device *dev) {
     const struct mxt_config *config = dev->config;
     struct mxt_data *data = dev->data;
@@ -146,11 +177,25 @@ static void mxt_report_data(const struct device *dev) {
 
 static void mxt_work_cb(struct k_work *work) {
     struct mxt_data *data = CONTAINER_OF(work, struct mxt_data, work);
+    const struct mxt_config *config = data->dev->config;
 
 #if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_MEM_SCAN)
     mxt_mem_scan_run(data->dev);
 #endif
     mxt_report_data(data->dev);
+    mxt_drain_messages(data->dev);
+
+    /* Fallback: if CHG is still physically low after draining, poll at 50 Hz
+     * until it releases so a stuck message cannot freeze touch reporting. */
+    if (gpio_pin_get_raw(config->chg.port, config->chg.pin) == 0) {
+        k_work_reschedule(&data->poll_work, K_MSEC(20));
+    }
+}
+
+static void mxt_poll_cb(struct k_work *work) {
+    struct k_work_delayable *d = CONTAINER_OF(work, struct k_work_delayable, work);
+    struct mxt_data *data = CONTAINER_OF(d, struct mxt_data, poll_work);
+    mxt_work_cb(&data->work);
 }
 
 static void mxt_gpio_cb(const struct device *port, struct gpio_callback *cb, uint32_t pins) {
@@ -209,6 +254,12 @@ static int mxt_load_object_table(const struct device *dev, struct mxt_informatio
 #endif
 
         switch (obj_table.type) {
+        case 5:
+            data->t5_message_processor_address = addr;
+            break;
+        case 44:
+            data->t44_message_count_address = addr;
+            break;
         case 7:
             data->t7_powerconfig_address = addr;
             break;
@@ -462,6 +513,7 @@ static int mxt_init(const struct device *dev) {
     }
 
     k_work_init(&data->work, mxt_work_cb);
+    k_work_init_delayable(&data->poll_work, mxt_poll_cb);
 
     ret = gpio_pin_interrupt_configure_dt(&config->chg, GPIO_INT_EDGE_TO_ACTIVE);
     if (ret < 0) {
@@ -482,6 +534,7 @@ static int mxt_init(const struct device *dev) {
 
     // Load any existing messages to clear them, ensure our edge interrupt will fire
     mxt_report_data(dev);
+    mxt_drain_messages(dev);
 
     return 0;
 }

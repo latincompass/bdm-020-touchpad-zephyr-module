@@ -16,10 +16,13 @@ struct mxt_data {
     const struct device *dev;
     struct gpio_callback gpio_cb;
     struct k_work work;
+    struct k_work_delayable poll_work;
 
     struct mxt_touch touch[2];
     bool prev_any_touching;
 
+    uint16_t t5_message_processor_address;
+    uint16_t t44_message_count_address;
     uint16_t t7_powerconfig_address;
     uint16_t t8_acquisitionconfig_address;
     uint16_t t100_multiple_touch_touchscreen_address;
