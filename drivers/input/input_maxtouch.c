@@ -170,47 +170,43 @@ static bool mxt_report_data(const struct device *dev) {
 #endif
 #if !defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
         /* Proven xyprobe path: emit REL_X/REL_Y directly from the live
-         * coordinate snapshots. Pointer speed is 3/2 of raw sensor counts
-         * (6x the earlier 1/4) with remainder accumulation so small strokes
-         * still travel across the screen. No contact-flag gate, no gesture
-         * layer. Module is mounted 90 degrees rotated and inverted: physical
-         * X is raw[1..2] negated, physical Y is raw[3..4] negated. */
+         * coordinate snapshots at 1:1 raw sensor counts (2/3 of the earlier
+         * 3/2 speed). No contact-flag gate, no gesture layer. Module is
+         * mounted 90 degrees rotated and inverted: physical X is raw[1..2]
+         * negated, physical Y is raw[3..4] negated. */
+        int32_t raw_dx = 0;
+        int32_t raw_dy = 0;
         if (data->direct_has_last[slot]) {
-            int32_t raw_dx = CLAMP(-((int32_t)y - (int32_t)data->direct_last_y[slot]), -80, 80);
-            int32_t raw_dy = CLAMP(-((int32_t)x - (int32_t)data->direct_last_x[slot]), -80, 80);
-            int32_t tx = raw_dx * 3 + data->rel_rem_x;
-            int32_t ty = raw_dy * 3 + data->rel_rem_y;
-            int16_t out_x = (int16_t)(tx / 2);
-            int16_t out_y = (int16_t)(ty / 2);
-            data->rel_rem_x = (int16_t)(tx - (int32_t)out_x * 2);
-            data->rel_rem_y = (int16_t)(ty - (int32_t)out_y * 2);
-            if (out_x != 0 || out_y != 0) {
-                /* Track travel to distinguish a stationary tap from a move.
-                 * No key is ever held during cursor motion. */
-                int64_t now = k_uptime_get();
-                if (!data->tap_pending) {
-                    data->tap_pending = true;
-                    data->tap_start_ms = now;
-                    data->tap_travel = 0;
-                }
-                int32_t adx = raw_dx < 0 ? -raw_dx : raw_dx;
-                int32_t ady = raw_dy < 0 ? -raw_dy : raw_dy;
-                data->tap_travel += (uint16_t)(adx + ady);
-                data->tap_last_move_ms = now;
-                if (data->tap_travel > 16) {
-                    data->tap_pending = false;
-                }
-                if (out_x != 0) {
-                    input_report_rel(dev, INPUT_REL_X, out_x, out_y == 0, K_NO_WAIT);
-                }
-                if (out_y != 0) {
-                    input_report_rel(dev, INPUT_REL_Y, out_y, true, K_NO_WAIT);
-                }
+            raw_dx = CLAMP(-((int32_t)y - (int32_t)data->direct_last_y[slot]), -80, 80);
+            raw_dy = CLAMP(-((int32_t)x - (int32_t)data->direct_last_x[slot]), -80, 80);
+            int16_t out_x = (int16_t)raw_dx;
+            int16_t out_y = (int16_t)raw_dy;
+            if (out_x != 0) {
+                input_report_rel(dev, INPUT_REL_X, out_x, out_y == 0, K_NO_WAIT);
+            }
+            if (out_y != 0) {
+                input_report_rel(dev, INPUT_REL_Y, out_y, true, K_NO_WAIT);
             }
         }
         data->direct_last_x[slot] = x;
         data->direct_last_y[slot] = y;
         data->direct_has_last[slot] = true;
+
+        /* Tap tracking uses raw (unscaled) travel on every coordinate change,
+         * not only when REL output is non-zero. A short low-travel touch
+         * segment becomes a click; a long stroke never holds a key down. */
+        if (raw_dx != 0 || raw_dy != 0) {
+            int64_t now = k_uptime_get();
+            if (!data->tap_active || now - data->tap_last_move_ms > 90) {
+                data->tap_active = true;
+                data->tap_start_ms = now;
+                data->tap_travel = 0;
+            }
+            int32_t adx = raw_dx < 0 ? -raw_dx : raw_dx;
+            int32_t ady = raw_dy < 0 ? -raw_dy : raw_dy;
+            data->tap_travel += (uint16_t)(adx + ady);
+            data->tap_last_move_ms = now;
+        }
 #endif
             bool lift = (raw[0] & 0x80) != 0;
             bool coord_changed = (x != slots[slot].x || y != slots[slot].y);
@@ -280,17 +276,20 @@ static void mxt_work_cb(struct k_work *work) {
 #endif
 
 #if !defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
-    /* Emit a single paired click only after a short, stationary touch ends.
-     * Cursor motion cancels the tap candidate and never holds a key down. */
-    if (data->tap_pending) {
+    /* Emit a paired click when a short, low-travel touch segment ends. Both
+     * single tap and double tap (two such segments) produce clicks, while
+     * cursor motion with travel > 60 raw counts never holds a key down. */
+    if (data->tap_active) {
         int64_t now = k_uptime_get();
-        if (now - data->tap_last_move_ms >= 120) {
-            if (now - data->tap_start_ms <= 350 && data->tap_travel <= 16) {
+        if (now - data->tap_last_move_ms >= 90) {
+            if (data->tap_travel <= 60 && now - data->tap_start_ms <= 600 &&
+                now - data->last_click_ms >= 80) {
                 input_report_key(data->dev, INPUT_BTN_TOUCH, true, false, K_NO_WAIT);
                 k_sleep(K_MSEC(20));
                 input_report_key(data->dev, INPUT_BTN_TOUCH, false, true, K_NO_WAIT);
+                data->last_click_ms = now;
             }
-            data->tap_pending = false;
+            data->tap_active = false;
         }
     }
 #endif
@@ -299,8 +298,8 @@ static void mxt_work_cb(struct k_work *work) {
      * until it releases so a stuck message cannot freeze touch reporting. */
     if (gpio_pin_get_raw(config->chg.port, config->chg.pin) == 0) {
         k_work_reschedule(&data->poll_work, K_MSEC(20));
-    } else if (data->tap_pending) {
-        k_work_reschedule(&data->poll_work, K_MSEC(120));
+    } else if (data->tap_active) {
+        k_work_reschedule(&data->poll_work, K_MSEC(90));
     }
 }
 

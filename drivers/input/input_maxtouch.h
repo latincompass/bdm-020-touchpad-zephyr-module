@@ -39,18 +39,17 @@ struct mxt_data {
     bool probe_direct_seen[2];
 #endif
 
-    /* Direct-block relative cursor output (1/4 sensor counts, remainder kept). */
+    /* Direct-block relative cursor output (1:1 sensor counts). */
     uint16_t direct_last_x[2];
     uint16_t direct_last_y[2];
     bool direct_has_last[2];
-    int16_t rel_rem_x;
-    int16_t rel_rem_y;
 
-    /* Tap detection for direct REL output: key only on short, stationary touch. */
-    bool tap_pending;
+    /* Tap detection for direct REL output: short, low-travel touch segment. */
+    bool tap_active;
     int64_t tap_start_ms;
     int64_t tap_last_move_ms;
     uint16_t tap_travel;
+    int64_t last_click_ms;
 
 #if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_MEM_SCAN)
     /* Full address range to snapshot, derived from the object table. */
