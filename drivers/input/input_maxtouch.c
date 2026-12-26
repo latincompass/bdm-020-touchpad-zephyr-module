@@ -170,19 +170,20 @@ static bool mxt_report_data(const struct device *dev) {
 #endif
 #if !defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
         /* Proven xyprobe path: emit REL_X/REL_Y directly from the live
-         * coordinate snapshots, scaled to 1/4 (laptop touchpad speed) with
-         * remainder accumulation. No contact-flag gate, no gesture layer.
-         * Module is mounted 90 degrees rotated and inverted: physical X is
-         * raw[1..2] negated, physical Y is raw[3..4] negated. */
+         * coordinate snapshots. Pointer speed is 3/2 of raw sensor counts
+         * (6x the earlier 1/4) with remainder accumulation so small strokes
+         * still travel across the screen. No contact-flag gate, no gesture
+         * layer. Module is mounted 90 degrees rotated and inverted: physical
+         * X is raw[1..2] negated, physical Y is raw[3..4] negated. */
         if (data->direct_has_last[slot]) {
-            int32_t raw_dx = CLAMP(-((int32_t)y - (int32_t)data->direct_last_y[slot]), -40, 40);
-            int32_t raw_dy = CLAMP(-((int32_t)x - (int32_t)data->direct_last_x[slot]), -40, 40);
-            int32_t tx = raw_dx + data->rel_rem_x;
-            int32_t ty = raw_dy + data->rel_rem_y;
-            int16_t out_x = (int16_t)(tx / 4);
-            int16_t out_y = (int16_t)(ty / 4);
-            data->rel_rem_x = (int16_t)(tx - (int32_t)out_x * 4);
-            data->rel_rem_y = (int16_t)(ty - (int32_t)out_y * 4);
+            int32_t raw_dx = CLAMP(-((int32_t)y - (int32_t)data->direct_last_y[slot]), -80, 80);
+            int32_t raw_dy = CLAMP(-((int32_t)x - (int32_t)data->direct_last_x[slot]), -80, 80);
+            int32_t tx = raw_dx * 3 + data->rel_rem_x;
+            int32_t ty = raw_dy * 3 + data->rel_rem_y;
+            int16_t out_x = (int16_t)(tx / 2);
+            int16_t out_y = (int16_t)(ty / 2);
+            data->rel_rem_x = (int16_t)(tx - (int32_t)out_x * 2);
+            data->rel_rem_y = (int16_t)(ty - (int32_t)out_y * 2);
             if (out_x != 0 || out_y != 0) {
                 /* Track travel to distinguish a stationary tap from a move.
                  * No key is ever held during cursor motion. */
