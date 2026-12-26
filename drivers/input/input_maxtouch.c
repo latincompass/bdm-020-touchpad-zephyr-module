@@ -291,11 +291,11 @@ static void mxt_work_cb(struct k_work *work) {
 #endif
 
 #if !defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
-    /* Laptop-style tap / double-tap: a very short, low-travel touch segment
-     * opens a 200 ms merge window; a second short segment inside that window
-     * (quick double-tap) emits ONE click; a single tap emits one click when
-     * the window expires. Strokes and long presses never click, and a 180 ms
-     * cooldown prevents spurious repeat clicks. */
+    /* Double-tap ONLY: a single short touch never emits a click, so stray
+     * single touches cannot misclick. The first short, low-travel segment
+     * opens a 200 ms window; a second short segment inside that window emits
+     * ONE click. Strokes, long presses and lone taps never click, and a
+     * 180 ms cooldown prevents repeat clicks. */
     int64_t now = k_uptime_get();
     if (data->tap_active && now - data->tap_last_move_ms >= 80) {
         bool is_short = (data->tap_travel <= 16) && (now - data->tap_start_ms <= 250);
@@ -317,10 +317,6 @@ static void mxt_work_cb(struct k_work *work) {
         data->tap_active = false;
     }
     if (data->tap_short_seen && now - data->tap_short_end_ms > 200) {
-        if (now - data->last_click_ms >= 180) {
-            mxt_emit_click(data->dev);
-            data->last_click_ms = now;
-        }
         data->tap_short_seen = false;
     }
 #endif
