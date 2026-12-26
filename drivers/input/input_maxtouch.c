@@ -198,6 +198,18 @@ static void mxt_poll_cb(struct k_work *work) {
     mxt_work_cb(&data->work);
 }
 
+#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_DIAG_HEARTBEAT)
+/* Diagnostic heartbeat: proves mxt_init succeeded and the split link is alive
+ * even when no finger is present. A separate zmk,input-split listener on
+ * &mxt144u forwards these REL_X pulses to the receiver. */
+static void mxt_heartbeat_cb(struct k_work *work) {
+    struct k_work_delayable *d = CONTAINER_OF(work, struct k_work_delayable, work);
+    struct mxt_data *data = CONTAINER_OF(d, struct mxt_data, hb_work);
+    input_report_rel(data->dev, INPUT_REL_X, 8, true, K_NO_WAIT);
+    k_work_reschedule(&data->hb_work, K_MSEC(1000));
+}
+#endif
+
 static void mxt_gpio_cb(const struct device *port, struct gpio_callback *cb, uint32_t pins) {
     struct mxt_data *data = CONTAINER_OF(cb, struct mxt_data, gpio_cb);
     k_work_submit(&data->work);
@@ -535,6 +547,11 @@ static int mxt_init(const struct device *dev) {
     // Load any existing messages to clear them, ensure our edge interrupt will fire
     mxt_report_data(dev);
     mxt_drain_messages(dev);
+
+#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_DIAG_HEARTBEAT)
+    k_work_init_delayable(&data->hb_work, mxt_heartbeat_cb);
+    k_work_reschedule(&data->hb_work, K_MSEC(1000));
+#endif
 
     return 0;
 }
