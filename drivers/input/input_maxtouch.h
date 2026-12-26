@@ -46,6 +46,12 @@ struct mxt_data {
     int16_t rel_rem_x;
     int16_t rel_rem_y;
 
+    /* Tap detection for direct REL output: key only on short, stationary touch. */
+    bool tap_pending;
+    int64_t tap_start_ms;
+    int64_t tap_last_move_ms;
+    uint16_t tap_travel;
+
 #if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_MEM_SCAN)
     /* Full address range to snapshot, derived from the object table. */
     uint16_t mem_scan_start;

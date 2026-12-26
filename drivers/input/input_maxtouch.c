@@ -184,6 +184,19 @@ static bool mxt_report_data(const struct device *dev) {
             data->rel_rem_x = (int16_t)(tx - (int32_t)out_x * 4);
             data->rel_rem_y = (int16_t)(ty - (int32_t)out_y * 4);
             if (out_x != 0 || out_y != 0) {
+                /* Track travel to distinguish a stationary tap from a move.
+                 * No key is ever held during cursor motion. */
+                int64_t now = k_uptime_get();
+                if (!data->tap_pending) {
+                    data->tap_pending = true;
+                    data->tap_start_ms = now;
+                    data->tap_travel = 0;
+                }
+                data->tap_travel += (uint16_t)(abs(raw_dx) + abs(raw_dy));
+                data->tap_last_move_ms = now;
+                if (data->tap_travel > 16) {
+                    data->tap_pending = false;
+                }
                 if (out_x != 0) {
                     input_report_rel(dev, INPUT_REL_X, out_x, out_y == 0, K_NO_WAIT);
                 }
@@ -217,8 +230,7 @@ static bool mxt_report_data(const struct device *dev) {
     }
 
 #if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
-    /* Keep the proven touch-key path alive so tap/double-tap still works,
-     * while mxt_work_cb emits the coordinate-source probe on a separate tap. */
+    /* Diagnostic probe keeps the touch-key path alive. */
     bool probe_any_touching = false;
     for (int slot = 0; slot < 2; slot++) {
         probe_any_touching |= slots[slot].touching;
@@ -227,41 +239,12 @@ static bool mxt_report_data(const struct device *dev) {
         input_report_key(dev, INPUT_BTN_TOUCH, probe_any_touching, true, K_FOREVER);
     }
     data->prev_any_touching = probe_any_touching;
-    return activity;
+#else
+    /* Direct REL mode: never emit sustained ABS or BTN_TOUCH events. The
+     * split listener forwards every event on this device, so a held key would
+     * become a held mouse button and turn cursor motion into drag-select.
+     * Taps are emitted as a paired press/release pulse in mxt_work_cb. */
 #endif
-
-    bool any_touching = false;
-    for (int slot = 0; slot < 2; slot++) {
-        any_touching |= slots[slot].touching;
-    }
-
-    /* Emit the key only on an aggregate touch-state transition, never on a coordinate move. */
-    bool key_changed = any_touching != data->prev_any_touching;
-    bool reported = false;
-    uint16_t last_y = 0;
-
-    for (int slot = 0; slot < 2; slot++) {
-        if (!slots[slot].pending) {
-            continue;
-        }
-        input_report_abs(dev, INPUT_ABS_MT_SLOT, slot, false, K_FOREVER);
-        input_report_abs(dev, INPUT_ABS_X, slots[slot].x, false, K_FOREVER);
-        input_report_abs(dev, INPUT_ABS_Y, slots[slot].y, false, K_FOREVER);
-        input_report_abs(dev, INPUT_ABS_Z, slots[slot].touching ? 1 : 0, false, K_FOREVER);
-        last_y = slots[slot].y;
-        slots[slot].pending = false;
-        reported = true;
-    }
-
-    if (key_changed) {
-        input_report_key(dev, INPUT_BTN_TOUCH, any_touching, true, K_FOREVER);
-    } else if (reported) {
-        /* Flush the coordinate batch with a sync that does not touch the key. */
-        input_report_abs(dev, INPUT_ABS_Y, last_y, true, K_FOREVER);
-    }
-
-    data->prev_any_touching = any_touching;
-
     return activity;
 }
 
@@ -293,10 +276,28 @@ static void mxt_work_cb(struct k_work *work) {
     }
 #endif
 
+#if !defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
+    /* Emit a single paired click only after a short, stationary touch ends.
+     * Cursor motion cancels the tap candidate and never holds a key down. */
+    if (data->tap_pending) {
+        int64_t now = k_uptime_get();
+        if (now - data->tap_last_move_ms >= K_MSEC(120)) {
+            if (now - data->tap_start_ms <= K_MSEC(350) && data->tap_travel <= 16) {
+                input_report_key(data->dev, INPUT_BTN_TOUCH, true, false, K_NO_WAIT);
+                k_sleep(K_MSEC(20));
+                input_report_key(data->dev, INPUT_BTN_TOUCH, false, true, K_NO_WAIT);
+            }
+            data->tap_pending = false;
+        }
+    }
+#endif
+
     /* Fallback: if CHG is still physically low after reading messages, poll at 50 Hz
      * until it releases so a stuck message cannot freeze touch reporting. */
     if (gpio_pin_get_raw(config->chg.port, config->chg.pin) == 0) {
         k_work_reschedule(&data->poll_work, K_MSEC(20));
+    } else if (data->tap_pending) {
+        k_work_reschedule(&data->poll_work, K_MSEC(120));
     }
 }
 
