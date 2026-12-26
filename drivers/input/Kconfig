@@ -26,10 +26,11 @@ config INPUT_MICROCHIP_MAXTOUCH_MEM_SCAN
       Diagnostic only. Diffs the full 0x0000..0x07FF register table against
       the previous snapshot on every CHG edge and logs changed bytes.
 
-config INPUT_MICROCHIP_MAXTOUCH_DIAG_HEARTBEAT
-    bool "Emit a periodic REL_X heartbeat after successful init"
+config INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE
+    bool "Emit a REL_X pulse whenever the touch controller reports activity"
     depends on INPUT_MICROCHIP_MAXTOUCH
     help
-      Diagnostic only. Once mxt_init succeeds, emits a small REL_X pulse once
-      per second on the mxt144u input device so that an external split listener
-      can report driver readiness without SWD/RTT logging.
+      Diagnostic only. Bypasses coordinate parsing and the gesture processor:
+      any T5 message or direct-block status change produces a small REL_X pulse
+      on the mxt144u input device, so an external split listener can prove
+      whether the chip detects a finger at all without SWD/RTT logging.

@@ -17,10 +17,6 @@ struct mxt_data {
     struct gpio_callback gpio_cb;
     struct k_work work;
     struct k_work_delayable poll_work;
-#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_DIAG_HEARTBEAT)
-    struct k_work_delayable hb_work;
-#endif
-
     struct mxt_touch touch[2];
     bool prev_any_touching;
 

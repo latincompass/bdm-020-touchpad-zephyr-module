@@ -89,10 +89,11 @@ static void mxt_mem_scan_run(const struct device *dev) {
  * ABS_Z gives consumers per-finger lift state; BTN_TOUCH remains the
  * aggregate transition strobe.
  */
-static void mxt_report_data(const struct device *dev) {
+static bool mxt_report_data(const struct device *dev) {
     struct mxt_data *data = dev->data;
     struct mxt_touch *slots = data->touch;
     bool t100_seen = false;
+    bool activity = false;
 
     if (data->t44_message_count_address && data->t5_message_processor_address) {
         uint8_t msg_count = 0;
@@ -100,6 +101,9 @@ static void mxt_report_data(const struct device *dev) {
         if (ret < 0) {
             LOG_ERR("Failed to read message count: %d", ret);
         } else {
+            if (msg_count > 0 && msg_count < MXT_RPTID_NOMSG) {
+                activity = true;
+            }
             uint8_t msg[16];
             uint8_t stride = data->t5_msg_size ? data->t5_msg_size : 6U;
             if (stride > sizeof(msg)) {
@@ -171,11 +175,17 @@ static void mxt_report_data(const struct device *dev) {
                 slots[slot].y = y;
                 slots[slot].touching = touching;
                 slots[slot].pending = true;
+                activity = true;
             }
             LOG_DBG("direct%d: s=0x%02X x/y=%d,%d touch=%d pending=%d", slot, raw[0], x, y, touching,
                     slots[slot].pending);
         }
     }
+
+#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
+    /* Probe mode: skip coordinates and gesture layer entirely. */
+    return activity;
+#endif
 
     bool any_touching = false;
     for (int slot = 0; slot < 2; slot++) {
@@ -209,7 +219,7 @@ static void mxt_report_data(const struct device *dev) {
 
     data->prev_any_touching = any_touching;
 
-    return;
+    return activity;
 }
 
 static void mxt_work_cb(struct k_work *work) {
@@ -219,7 +229,12 @@ static void mxt_work_cb(struct k_work *work) {
 #if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_MEM_SCAN)
     mxt_mem_scan_run(data->dev);
 #endif
-    mxt_report_data(data->dev);
+    bool activity = mxt_report_data(data->dev);
+#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
+    if (activity) {
+        input_report_rel(data->dev, INPUT_REL_X, 8, true, K_NO_WAIT);
+    }
+#endif
 
     /* Fallback: if CHG is still physically low after reading messages, poll at 50 Hz
      * until it releases so a stuck message cannot freeze touch reporting. */
@@ -233,18 +248,6 @@ static void mxt_poll_cb(struct k_work *work) {
     struct mxt_data *data = CONTAINER_OF(d, struct mxt_data, poll_work);
     mxt_work_cb(&data->work);
 }
-
-#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_DIAG_HEARTBEAT)
-/* Diagnostic heartbeat: proves mxt_init succeeded and the split link is alive
- * even when no finger is present. A separate zmk,input-split listener on
- * &mxt144u forwards these REL_X pulses to the receiver. */
-static void mxt_heartbeat_cb(struct k_work *work) {
-    struct k_work_delayable *d = CONTAINER_OF(work, struct k_work_delayable, work);
-    struct mxt_data *data = CONTAINER_OF(d, struct mxt_data, hb_work);
-    input_report_rel(data->dev, INPUT_REL_X, 8, true, K_NO_WAIT);
-    k_work_reschedule(&data->hb_work, K_MSEC(1000));
-}
-#endif
 
 static void mxt_gpio_cb(const struct device *port, struct gpio_callback *cb, uint32_t pins) {
     struct mxt_data *data = CONTAINER_OF(cb, struct mxt_data, gpio_cb);
@@ -594,11 +597,6 @@ static int mxt_init(const struct device *dev) {
 
     // Load any existing messages to clear them, ensure our edge interrupt will fire
     mxt_report_data(dev);
-
-#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_DIAG_HEARTBEAT)
-    k_work_init_delayable(&data->hb_work, mxt_heartbeat_cb);
-    k_work_reschedule(&data->hb_work, K_MSEC(1000));
-#endif
 
     return 0;
 }
