@@ -168,9 +168,15 @@ static bool mxt_report_data(const struct device *dev) {
         data->probe_direct_x[slot] = y;
         data->probe_direct_seen[slot] = true;
 #endif
-            bool touching = (raw[0] & 0x80) == 0 && (raw[0] & 0x7F) != 0;
-            bool changed = touching != slots[slot].touching ||
-                           (touching && (x != slots[slot].x || y != slots[slot].y));
+            bool lift = (raw[0] & 0x80) != 0;
+            bool coord_changed = (x != slots[slot].x || y != slots[slot].y);
+            /* The low-7-bit frame counter can stay 0 while a finger is down,
+             * so requiring it to be non-zero suppresses real contacts. A
+             * coordinate change is the reliable contact indicator; bit 7
+             * signals lift-off. */
+            bool touching = !lift && (coord_changed || slots[slot].touching ||
+                                      (raw[0] & 0x7F) != 0);
+            bool changed = coord_changed || (touching != slots[slot].touching);
             if (changed) {
                 slots[slot].x = x;
                 slots[slot].y = y;
