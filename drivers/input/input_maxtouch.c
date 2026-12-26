@@ -298,7 +298,7 @@ static void mxt_work_cb(struct k_work *work) {
      * cooldown prevents spurious repeat clicks. */
     int64_t now = k_uptime_get();
     if (data->tap_active && now - data->tap_last_move_ms >= 80) {
-        bool is_short = (data->tap_travel <= 24) && (now - data->tap_start_ms <= 250);
+        bool is_short = (data->tap_travel <= 16) && (now - data->tap_start_ms <= 250);
         if (is_short) {
             if (data->tap_short_seen && now - data->tap_short_end_ms <= 200 &&
                 now - data->last_click_ms >= 180) {
