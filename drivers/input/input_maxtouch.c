@@ -135,6 +135,13 @@ static bool mxt_report_data(const struct device *dev) {
                     (type == MXT_T100_TYPE_FINGER || type == MXT_T100_TYPE_HOVERING_FINGER)) {
                     uint16_t x = msg[2] | (msg[3] << 8);
                     uint16_t y = msg[4] | (msg[5] << 8);
+#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
+                    if (data->probe_t100_seen[finger_idx]) {
+                        data->probe_t100_dx += (int16_t)x - (int16_t)data->probe_t100_x[finger_idx];
+                    }
+                    data->probe_t100_x[finger_idx] = x;
+                    data->probe_t100_seen[finger_idx] = true;
+#endif
                     slots[finger_idx].x = x;
                     slots[finger_idx].y = y;
                     /* This bare BDM-020 module reports contact well before a
@@ -157,8 +164,13 @@ static bool mxt_report_data(const struct device *dev) {
 
     /* Fallback for this BDM-020 module: the two direct coordinate blocks found
      * by mem-scan are live snapshots and still work if this chip does not emit
-     * T100 finger messages for every contact. */
+     * T100 finger messages for every contact. In probe mode always read them
+     * so both candidate coordinate sources can be compared. */
+#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
+    if (true) {
+#else
     if (!t100_seen) {
+#endif
         const uint16_t block_addr[2] = {0x017E, 0x0184};
         for (int slot = 0; slot < 2; slot++) {
             uint8_t raw[6] = {0};
@@ -167,6 +179,13 @@ static bool mxt_report_data(const struct device *dev) {
             }
             uint16_t x = raw[1] | (raw[2] << 8);
             uint16_t y = raw[3] | (raw[4] << 8);
+#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
+            if (data->probe_direct_seen[slot]) {
+                data->probe_direct_dx += (int16_t)x - (int16_t)data->probe_direct_x[slot];
+            }
+            data->probe_direct_x[slot] = x;
+            data->probe_direct_seen[slot] = true;
+#endif
             bool touching = (raw[0] & 0x80) == 0 && (raw[0] & 0x7F) != 0;
             bool changed = touching != slots[slot].touching ||
                            (touching && (x != slots[slot].x || y != slots[slot].y));
@@ -183,7 +202,16 @@ static bool mxt_report_data(const struct device *dev) {
     }
 
 #if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
-    /* Probe mode: skip coordinates and gesture layer entirely. */
+    /* Keep the proven touch-key path alive so tap/double-tap still works,
+     * while mxt_work_cb emits the coordinate-source probe on a separate tap. */
+    bool any_touching = false;
+    for (int slot = 0; slot < 2; slot++) {
+        any_touching |= slots[slot].touching;
+    }
+    if (any_touching != data->prev_any_touching) {
+        input_report_key(dev, INPUT_BTN_TOUCH, any_touching, true, K_FOREVER);
+    }
+    data->prev_any_touching = any_touching;
     return activity;
 #endif
 
@@ -231,7 +259,21 @@ static void mxt_work_cb(struct k_work *work) {
 #endif
     bool activity = mxt_report_data(data->dev);
 #if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
-    if (activity) {
+    /* T100 message X delta -> cursor X; direct-block X delta -> cursor Y.
+     * A horizontal finger stroke therefore reveals which source has real
+     * coordinates. Clamp each burst so the cursor stays readable. */
+    int16_t dx = CLAMP(data->probe_t100_dx, -40, 40);
+    int16_t dy = CLAMP(data->probe_direct_dx, -40, 40);
+    data->probe_t100_dx = 0;
+    data->probe_direct_dx = 0;
+    if (dx != 0 || dy != 0) {
+        if (dx != 0) {
+            input_report_rel(data->dev, INPUT_REL_X, dx, dy == 0, K_NO_WAIT);
+        }
+        if (dy != 0) {
+            input_report_rel(data->dev, INPUT_REL_Y, dy, true, K_NO_WAIT);
+        }
+    } else if (activity) {
         input_report_rel(data->dev, INPUT_REL_X, 8, true, K_NO_WAIT);
     }
 #endif

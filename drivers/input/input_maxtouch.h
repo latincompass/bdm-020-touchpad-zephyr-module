@@ -28,6 +28,17 @@ struct mxt_data {
     uint16_t t100_multiple_touch_touchscreen_address;
     uint16_t t100_first_report_id;
 
+#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
+    /* XY-source probe: T100 message X deltas -> REL_X, direct-block X deltas
+     * -> REL_Y, so one finger stroke reveals which source carries real motion. */
+    int16_t probe_t100_dx;
+    int16_t probe_direct_dx;
+    uint16_t probe_t100_x[2];
+    uint16_t probe_direct_x[2];
+    bool probe_t100_seen[2];
+    bool probe_direct_seen[2];
+#endif
+
 #if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_MEM_SCAN)
     /* Full address range to snapshot, derived from the object table. */
     uint16_t mem_scan_start;
