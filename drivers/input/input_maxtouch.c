@@ -203,39 +203,6 @@ static bool mxt_report_data(const struct device *dev) {
         data->direct_last_y[slot] = y;
         data->direct_has_last[slot] = true;
 
-        /* Double-tap from the hardware contact flag proven in the beacon
-         * build: bit 7 = lift-off, low 7 bits = frame counter. A tap is a
-         * contact down/up pair with small NET drift; only two taps within
-         * 350 ms emit one click. Single taps never click. */
-        int64_t tap_now = k_uptime_get();
-        if (data->contact_down[slot] && tap_now - data->contact_start_ms[slot] > 800) {
-            /* A missed lift frame must never wedge contact state forever. */
-            data->contact_down[slot] = false;
-            data->last_tap_ms = 0;
-        }
-        bool hw_touch = (raw[0] & 0x80) == 0 && (raw[0] & 0x7F) != 0;
-        if (hw_touch && !data->contact_down[slot]) {
-            data->contact_down[slot] = true;
-            data->contact_x0[slot] = x;
-            data->contact_y0[slot] = y;
-            data->contact_start_ms[slot] = tap_now;
-        } else if (!hw_touch && data->contact_down[slot]) {
-            data->contact_down[slot] = false;
-            int32_t dx = x > data->contact_x0[slot] ? x - data->contact_x0[slot]
-                                                     : data->contact_x0[slot] - x;
-            int32_t dy = y > data->contact_y0[slot] ? y - data->contact_y0[slot]
-                                                     : data->contact_y0[slot] - y;
-            bool is_tap = (dx + dy <= 32) && (tap_now - data->contact_start_ms[slot] <= 350);
-            if (is_tap) {
-                int64_t gap = data->last_tap_ms > 0 ? tap_now - data->last_tap_ms : -1;
-                if (gap >= 60 && gap <= 350 && tap_now - data->last_click_ms >= 220) {
-                    emit_click = true;
-                    data->last_tap_ms = 0;
-                } else {
-                    data->last_tap_ms = tap_now;
-                }
-            }
-        }
 #endif
             bool lift = (raw[0] & 0x80) != 0;
             bool coord_changed = (x != slots[slot].x || y != slots[slot].y);
@@ -245,7 +212,8 @@ static bool mxt_report_data(const struct device *dev) {
              * signals lift-off. */
             bool touching = !lift && (coord_changed || slots[slot].touching ||
                                       (raw[0] & 0x7F) != 0);
-            bool changed = coord_changed || (touching != slots[slot].touching);
+            bool prev_touching = slots[slot].touching;
+            bool changed = coord_changed || (touching != prev_touching);
             if (changed) {
                 slots[slot].x = x;
                 slots[slot].y = y;
@@ -253,6 +221,41 @@ static bool mxt_report_data(const struct device *dev) {
                 slots[slot].pending = true;
                 activity = true;
             }
+
+#if !defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
+            /* Double-tap from the same contact edges that are proven to track
+             * real fingers above: coordinate change or frame counter opens a
+             * contact, an explicit hardware lift frame closes it. A short,
+             * low-net-drift pair is a tap; two taps 60..350 ms apart emit ONE
+             * click. A single tap, stroke or hold never clicks. */
+            int64_t tap_now = k_uptime_get();
+            if (data->contact_down[slot] && tap_now - data->contact_start_ms[slot] > 800) {
+                data->contact_down[slot] = false;
+                data->last_tap_ms = 0;
+            }
+            if (touching && !data->contact_down[slot]) {
+                data->contact_down[slot] = true;
+                data->contact_x0[slot] = x;
+                data->contact_y0[slot] = y;
+                data->contact_start_ms[slot] = tap_now;
+            } else if (lift && data->contact_down[slot]) {
+                data->contact_down[slot] = false;
+                int32_t dx = x > data->contact_x0[slot] ? x - data->contact_x0[slot]
+                                                         : data->contact_x0[slot] - x;
+                int32_t dy = y > data->contact_y0[slot] ? y - data->contact_y0[slot]
+                                                         : data->contact_y0[slot] - y;
+                bool is_tap = (dx + dy <= 32) && (tap_now - data->contact_start_ms[slot] <= 350);
+                if (is_tap) {
+                    int64_t gap = data->last_tap_ms > 0 ? tap_now - data->last_tap_ms : -1;
+                    if (gap >= 60 && gap <= 350 && tap_now - data->last_click_ms >= 220) {
+                        emit_click = true;
+                        data->last_tap_ms = 0;
+                    } else {
+                        data->last_tap_ms = tap_now;
+                    }
+                }
+            }
+#endif
         LOG_DBG("direct%d: s=0x%02X x/y=%d,%d touch=%d pending=%d", slot, raw[0], x, y, touching,
                 slots[slot].pending);
     }
