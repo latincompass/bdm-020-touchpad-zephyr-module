@@ -25,6 +25,7 @@ struct mxt_data {
     bool prev_any_touching;
 
     uint16_t t5_message_processor_address;
+    uint8_t t5_msg_size;
     uint16_t t44_message_count_address;
     uint16_t t7_powerconfig_address;
     uint16_t t8_acquisitionconfig_address;

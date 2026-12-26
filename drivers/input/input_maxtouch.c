@@ -70,10 +70,18 @@ static void mxt_mem_scan_run(const struct device *dev) {
 }
 #endif /* CONFIG_INPUT_MICROCHIP_MAXTOUCH_MEM_SCAN */
 
+/* T100 status byte: bit 7 = DETECT, bits 6:4 = tool type, bits 3:0 = event.
+ * Matches the Microchip maXTouch object protocol and Linux atmel_mxt_ts. */
+#define MXT_T100_DETECT BIT(7)
+#define MXT_T100_TYPE_MASK 0x70
+#define MXT_T100_TYPE_FINGER 1
+#define MXT_T100_TYPE_HOVERING_FINGER 4
+#define MXT_RPTID_NOMSG 0xFF
+
 /* maXTouch holds CHG (open-drain, active low) asserted while there are
  * unread messages in the T5 message processor. Reading T44 gives the pending
- * message count, and reading each message from T5 acknowledges/de-asserts CHG
- * and yields the actual T100 touch coordinates.
+ * message count, and reading each message from T5 with the object-specific
+ * stride acknowledges/de-asserts CHG and yields the T100 touch coordinates.
  *
  * Multi-touch protocol:
  *   MT_SLOT(slot), ABS_X, ABS_Y, ABS_Z(1=contact / 0=lift)
@@ -83,48 +91,87 @@ static void mxt_mem_scan_run(const struct device *dev) {
  */
 static void mxt_report_data(const struct device *dev) {
     struct mxt_data *data = dev->data;
-    if (!data->t44_message_count_address || !data->t5_message_processor_address) {
-        return;
-    }
-
-    uint8_t msg_count = 0;
-    int ret = mxt_seq_read(dev, data->t44_message_count_address, &msg_count, 1);
-    if (ret < 0) {
-        LOG_ERR("Failed to read message count: %d", ret);
-        return;
-    }
-
     struct mxt_touch *slots = data->touch;
+    bool t100_seen = false;
 
-    for (int i = 0; i < msg_count; i++) {
-        struct mxt_message msg = {0};
-        ret = mxt_seq_read(dev, data->t5_message_processor_address, &msg, sizeof(msg));
+    if (data->t44_message_count_address && data->t5_message_processor_address) {
+        uint8_t msg_count = 0;
+        int ret = mxt_seq_read(dev, data->t44_message_count_address, &msg_count, 1);
         if (ret < 0) {
-            LOG_ERR("Failed to drain message %d/%d: %d", i + 1, msg_count, ret);
-            break;
+            LOG_ERR("Failed to read message count: %d", ret);
+        } else {
+            uint8_t msg[16];
+            uint8_t stride = data->t5_msg_size ? data->t5_msg_size : 6U;
+            if (stride > sizeof(msg)) {
+                stride = sizeof(msg);
+            }
+
+            for (int i = 0; i < msg_count; i++) {
+                ret = mxt_seq_read(dev, data->t5_message_processor_address, msg, stride);
+                if (ret < 0) {
+                    LOG_ERR("Failed to drain message %d/%d: %d", i + 1, msg_count, ret);
+                    break;
+                }
+
+                uint8_t rid = msg[0];
+                if (rid == MXT_RPTID_NOMSG || stride < 6) {
+                    continue;
+                }
+
+                int finger_idx = (int)rid - (int)data->t100_first_report_id - 2;
+                if (finger_idx < 0 || finger_idx >= 2) {
+                    LOG_DBG("msg %d/%d: rid=%d data=%02X %02X %02X %02X %02X", i + 1, msg_count,
+                            rid, msg[1], msg[2], msg[3], msg[4], msg[5]);
+                    continue;
+                }
+
+                uint8_t status = msg[1];
+                uint8_t type = (status & MXT_T100_TYPE_MASK) >> 4;
+                if ((status & MXT_T100_DETECT) &&
+                    (type == MXT_T100_TYPE_FINGER || type == MXT_T100_TYPE_HOVERING_FINGER)) {
+                    uint16_t x = msg[2] | (msg[3] << 8);
+                    uint16_t y = msg[4] | (msg[5] << 8);
+                    slots[finger_idx].x = x;
+                    slots[finger_idx].y = y;
+                    slots[finger_idx].touching = (type == MXT_T100_TYPE_FINGER);
+                    slots[finger_idx].pending = true;
+                    t100_seen = true;
+                    LOG_DBG("T100 slot%d: st=0x%02X x/y=%d,%d touch=%d", finger_idx, status, x, y,
+                            slots[finger_idx].touching);
+                } else if (!(status & MXT_T100_DETECT)) {
+                    slots[finger_idx].touching = false;
+                    slots[finger_idx].pending = true;
+                    t100_seen = true;
+                    LOG_DBG("T100 slot%d: lift st=0x%02X", finger_idx, status);
+                }
+            }
         }
+    }
 
-        int finger_idx = (int)msg.report_id - (int)data->t100_first_report_id - 2;
-        if (finger_idx < 0 || finger_idx >= 2) {
-            LOG_DBG("msg %d/%d: rid=%d data=%02X %02X %02X %02X %02X", i + 1, msg_count,
-                    msg.report_id, msg.data[0], msg.data[1], msg.data[2], msg.data[3], msg.data[4]);
-            continue;
+    /* Fallback for this BDM-020 module: the two direct coordinate blocks found
+     * by mem-scan are live snapshots and still work if this chip does not emit
+     * T100 finger messages for every contact. */
+    if (!t100_seen) {
+        const uint16_t block_addr[2] = {0x017E, 0x0184};
+        for (int slot = 0; slot < 2; slot++) {
+            uint8_t raw[6] = {0};
+            if (mxt_seq_read(dev, block_addr[slot], raw, sizeof(raw)) != 0) {
+                continue;
+            }
+            uint16_t x = raw[1] | (raw[2] << 8);
+            uint16_t y = raw[3] | (raw[4] << 8);
+            bool touching = (raw[0] & 0x80) == 0 && (raw[0] & 0x7F) != 0;
+            bool changed = touching != slots[slot].touching ||
+                           (touching && (x != slots[slot].x || y != slots[slot].y));
+            if (changed) {
+                slots[slot].x = x;
+                slots[slot].y = y;
+                slots[slot].touching = touching;
+                slots[slot].pending = true;
+            }
+            LOG_DBG("direct%d: s=0x%02X x/y=%d,%d touch=%d pending=%d", slot, raw[0], x, y, touching,
+                    slots[slot].pending);
         }
-
-        enum t100_touch_event ev = msg.data[0] & 0xF;
-        if (ev != DOWN && ev != MOVE && ev != UP && ev != NO_EVENT) {
-            continue;
-        }
-
-        uint16_t x = msg.data[1] + (msg.data[2] << 8);
-        uint16_t y = msg.data[3] + (msg.data[4] << 8);
-        bool touching = (ev != UP);
-
-        slots[finger_idx].x = x;
-        slots[finger_idx].y = y;
-        slots[finger_idx].touching = touching;
-        slots[finger_idx].pending = true;
-        LOG_DBG("T100 slot%d: ev=%d x/y=%d,%d touch=%d", finger_idx, ev, x, y, touching);
     }
 
     bool any_touching = false;
@@ -254,6 +301,18 @@ static int mxt_load_object_table(const struct device *dev, struct mxt_informatio
         switch (obj_table.type) {
         case 5:
             data->t5_message_processor_address = addr;
+            /* T5 message stride is the object size minus the trailing CRC byte
+             * (except old 0x80 family < V2.0, which keeps it). Reading a fixed
+             * 6 bytes desynchronises the FIFO if the real stride is 7. */
+            data->t5_msg_size = obj_table.size_minus_one + 1;
+            if (!(info->family_id == 0x80 && info->version < 0x20)) {
+                data->t5_msg_size -= 1;
+            }
+            if (data->t5_msg_size < 6) {
+                data->t5_msg_size = 6;
+            }
+            LOG_DBG("T5 addr=0x%04X obj_size=%d msg_stride=%d", addr,
+                    obj_table.size_minus_one + 1, data->t5_msg_size);
             break;
         case 44:
             data->t44_message_count_address = addr;
