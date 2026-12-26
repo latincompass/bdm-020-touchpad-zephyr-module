@@ -44,12 +44,14 @@ struct mxt_data {
     uint16_t direct_last_y[2];
     bool direct_has_last[2];
 
-    /* Tap detection for direct REL output: short, low-travel touch segment. */
+    /* Tap detection for direct REL output: short, low-travel touch segments.
+     * A quick double-tap is merged into a single click. */
     bool tap_active;
     int64_t tap_start_ms;
     int64_t tap_last_move_ms;
     uint16_t tap_travel;
-    int64_t last_click_ms;
+    bool tap_short_seen;
+    int64_t tap_short_end_ms;
 
 #if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_MEM_SCAN)
     /* Full address range to snapshot, derived from the object table. */

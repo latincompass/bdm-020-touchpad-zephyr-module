@@ -197,7 +197,7 @@ static bool mxt_report_data(const struct device *dev) {
          * segment becomes a click; a long stroke never holds a key down. */
         if (raw_dx != 0 || raw_dy != 0) {
             int64_t now = k_uptime_get();
-            if (!data->tap_active || now - data->tap_last_move_ms > 90) {
+            if (!data->tap_active || now - data->tap_last_move_ms > 50) {
                 data->tap_active = true;
                 data->tap_start_ms = now;
                 data->tap_travel = 0;
@@ -247,6 +247,14 @@ static bool mxt_report_data(const struct device *dev) {
     return activity;
 }
 
+#if !defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
+static void mxt_emit_click(const struct device *dev) {
+    input_report_key(dev, INPUT_BTN_TOUCH, true, false, K_NO_WAIT);
+    k_sleep(K_MSEC(20));
+    input_report_key(dev, INPUT_BTN_TOUCH, false, true, K_NO_WAIT);
+}
+#endif
+
 static void mxt_work_cb(struct k_work *work) {
     struct mxt_data *data = CONTAINER_OF(work, struct mxt_data, work);
     const struct mxt_config *config = data->dev->config;
@@ -276,21 +284,29 @@ static void mxt_work_cb(struct k_work *work) {
 #endif
 
 #if !defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
-    /* Emit a paired click when a short, low-travel touch segment ends. Both
-     * single tap and double tap (two such segments) produce clicks, while
-     * cursor motion with travel > 60 raw counts never holds a key down. */
-    if (data->tap_active) {
-        int64_t now = k_uptime_get();
-        if (now - data->tap_last_move_ms >= 90) {
-            if (data->tap_travel <= 60 && now - data->tap_start_ms <= 600 &&
-                now - data->last_click_ms >= 80) {
-                input_report_key(data->dev, INPUT_BTN_TOUCH, true, false, K_NO_WAIT);
-                k_sleep(K_MSEC(20));
-                input_report_key(data->dev, INPUT_BTN_TOUCH, false, true, K_NO_WAIT);
-                data->last_click_ms = now;
+    /* Segment-based tap / double-tap handling. A short low-travel segment
+     * opens a 220 ms merge window: a second short segment inside that window
+     * (quick double-tap) emits ONE click; a single tap emits one click when
+     * the window expires; a stroke cancels any pending tap. */
+    int64_t now = k_uptime_get();
+    if (data->tap_active && now - data->tap_last_move_ms >= 50) {
+        bool is_short = (data->tap_travel <= 60) && (now - data->tap_start_ms <= 600);
+        if (is_short) {
+            if (data->tap_short_seen && now - data->tap_short_end_ms <= 220) {
+                mxt_emit_click(data->dev);
+                data->tap_short_seen = false;
+            } else {
+                data->tap_short_seen = true;
+                data->tap_short_end_ms = now;
             }
-            data->tap_active = false;
+        } else {
+            data->tap_short_seen = false;
         }
+        data->tap_active = false;
+    }
+    if (data->tap_short_seen && now - data->tap_short_end_ms > 220) {
+        mxt_emit_click(data->dev);
+        data->tap_short_seen = false;
     }
 #endif
 
@@ -298,8 +314,8 @@ static void mxt_work_cb(struct k_work *work) {
      * until it releases so a stuck message cannot freeze touch reporting. */
     if (gpio_pin_get_raw(config->chg.port, config->chg.pin) == 0) {
         k_work_reschedule(&data->poll_work, K_MSEC(20));
-    } else if (data->tap_active) {
-        k_work_reschedule(&data->poll_work, K_MSEC(90));
+    } else if (data->tap_active || data->tap_short_seen) {
+        k_work_reschedule(&data->poll_work, K_MSEC(50));
     }
 }
 
