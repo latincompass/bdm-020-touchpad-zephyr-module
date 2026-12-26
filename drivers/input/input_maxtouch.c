@@ -133,7 +133,10 @@ static void mxt_report_data(const struct device *dev) {
                     uint16_t y = msg[4] | (msg[5] << 8);
                     slots[finger_idx].x = x;
                     slots[finger_idx].y = y;
-                    slots[finger_idx].touching = (type == MXT_T100_TYPE_FINGER);
+                    /* This bare BDM-020 module reports contact well before a
+                     * full press; treat hovering fingers as contact too so
+                     * light touches never get discarded. */
+                    slots[finger_idx].touching = true;
                     slots[finger_idx].pending = true;
                     t100_seen = true;
                     LOG_DBG("T100 slot%d: st=0x%02X x/y=%d,%d touch=%d", finger_idx, status, x, y,
