@@ -39,10 +39,12 @@ struct mxt_data {
     bool probe_direct_seen[2];
 #endif
 
-    /* Direct-block relative cursor output (1:1 sensor counts). */
+    /* Direct-block relative cursor output (2/3 sensor counts, remainder kept). */
     uint16_t direct_last_x[2];
     uint16_t direct_last_y[2];
     bool direct_has_last[2];
+    int16_t rel_rem_x;
+    int16_t rel_rem_y;
 
     /* Tap detection for direct REL output: short, low-travel touch segments.
      * A quick double-tap is merged into a single click. */

@@ -170,8 +170,8 @@ static bool mxt_report_data(const struct device *dev) {
 #endif
 #if !defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
         /* Proven xyprobe path: emit REL_X/REL_Y directly from the live
-         * coordinate snapshots at 1:1 raw sensor counts (2/3 of the earlier
-         * 3/2 speed). No contact-flag gate, no gesture layer. Module is
+         * coordinate snapshots at 2/3 of raw sensor counts with remainder
+         * accumulation. No contact-flag gate, no gesture layer. Module is
          * mounted 90 degrees rotated and inverted: physical X is raw[1..2]
          * negated, physical Y is raw[3..4] negated. */
         int32_t raw_dx = 0;
@@ -179,8 +179,12 @@ static bool mxt_report_data(const struct device *dev) {
         if (data->direct_has_last[slot]) {
             raw_dx = CLAMP(-((int32_t)y - (int32_t)data->direct_last_y[slot]), -80, 80);
             raw_dy = CLAMP(-((int32_t)x - (int32_t)data->direct_last_x[slot]), -80, 80);
-            int16_t out_x = (int16_t)raw_dx;
-            int16_t out_y = (int16_t)raw_dy;
+            int32_t tx = raw_dx * 2 + data->rel_rem_x;
+            int32_t ty = raw_dy * 2 + data->rel_rem_y;
+            int16_t out_x = (int16_t)(tx / 3);
+            int16_t out_y = (int16_t)(ty / 3);
+            data->rel_rem_x = (int16_t)(tx - (int32_t)out_x * 3);
+            data->rel_rem_y = (int16_t)(ty - (int32_t)out_y * 3);
             if (out_x != 0) {
                 input_report_rel(dev, INPUT_REL_X, out_x, out_y == 0, K_NO_WAIT);
             }
@@ -249,9 +253,12 @@ static bool mxt_report_data(const struct device *dev) {
 
 #if !defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
 static void mxt_emit_click(const struct device *dev) {
-    input_report_key(dev, INPUT_BTN_TOUCH, true, false, K_NO_WAIT);
-    k_sleep(K_MSEC(20));
-    input_report_key(dev, INPUT_BTN_TOUCH, false, true, K_NO_WAIT);
+    /* ZMK's input_listener only builds/sends an HID mouse report when
+     * evt->sync is true. Both press and release MUST be synced separately,
+     * otherwise button_set and button_clear cancel in the same report. */
+    input_report_key(dev, INPUT_BTN_TOUCH, true, true, K_FOREVER);
+    k_sleep(K_MSEC(21));
+    input_report_key(dev, INPUT_BTN_TOUCH, false, true, K_FOREVER);
 }
 #endif
 
