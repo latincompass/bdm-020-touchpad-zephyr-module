@@ -204,14 +204,14 @@ static bool mxt_report_data(const struct device *dev) {
 #if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
     /* Keep the proven touch-key path alive so tap/double-tap still works,
      * while mxt_work_cb emits the coordinate-source probe on a separate tap. */
-    bool any_touching = false;
+    bool probe_any_touching = false;
     for (int slot = 0; slot < 2; slot++) {
-        any_touching |= slots[slot].touching;
+        probe_any_touching |= slots[slot].touching;
     }
-    if (any_touching != data->prev_any_touching) {
-        input_report_key(dev, INPUT_BTN_TOUCH, any_touching, true, K_FOREVER);
+    if (probe_any_touching != data->prev_any_touching) {
+        input_report_key(dev, INPUT_BTN_TOUCH, probe_any_touching, true, K_FOREVER);
     }
-    data->prev_any_touching = any_touching;
+    data->prev_any_touching = probe_any_touching;
     return activity;
 #endif
 
