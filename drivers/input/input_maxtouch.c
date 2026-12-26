@@ -192,7 +192,9 @@ static bool mxt_report_data(const struct device *dev) {
                     data->tap_start_ms = now;
                     data->tap_travel = 0;
                 }
-                data->tap_travel += (uint16_t)(ABS(raw_dx) + ABS(raw_dy));
+                int32_t adx = raw_dx < 0 ? -raw_dx : raw_dx;
+                int32_t ady = raw_dy < 0 ? -raw_dy : raw_dy;
+                data->tap_travel += (uint16_t)(adx + ady);
                 data->tap_last_move_ms = now;
                 if (data->tap_travel > 16) {
                     data->tap_pending = false;
