@@ -192,7 +192,7 @@ static bool mxt_report_data(const struct device *dev) {
                     data->tap_start_ms = now;
                     data->tap_travel = 0;
                 }
-                data->tap_travel += (uint16_t)(abs(raw_dx) + abs(raw_dy));
+                data->tap_travel += (uint16_t)(ABS(raw_dx) + ABS(raw_dy));
                 data->tap_last_move_ms = now;
                 if (data->tap_travel > 16) {
                     data->tap_pending = false;
@@ -281,8 +281,8 @@ static void mxt_work_cb(struct k_work *work) {
      * Cursor motion cancels the tap candidate and never holds a key down. */
     if (data->tap_pending) {
         int64_t now = k_uptime_get();
-        if (now - data->tap_last_move_ms >= K_MSEC(120)) {
-            if (now - data->tap_start_ms <= K_MSEC(350) && data->tap_travel <= 16) {
+        if (now - data->tap_last_move_ms >= 120) {
+            if (now - data->tap_start_ms <= 350 && data->tap_travel <= 16) {
                 input_report_key(data->dev, INPUT_BTN_TOUCH, true, false, K_NO_WAIT);
                 k_sleep(K_MSEC(20));
                 input_report_key(data->dev, INPUT_BTN_TOUCH, false, true, K_NO_WAIT);
