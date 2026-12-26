@@ -206,28 +206,33 @@ static bool mxt_report_data(const struct device *dev) {
         /* Double-tap from the hardware contact flag proven in the beacon
          * build: bit 7 = lift-off, low 7 bits = frame counter. A tap is a
          * contact down/up pair with small NET drift; only two taps within
-         * 250 ms emit one click. Single taps never click. */
+         * 350 ms emit one click. Single taps never click. */
+        int64_t tap_now = k_uptime_get();
+        if (data->contact_down[slot] && tap_now - data->contact_start_ms[slot] > 800) {
+            /* A missed lift frame must never wedge contact state forever. */
+            data->contact_down[slot] = false;
+            data->last_tap_ms = 0;
+        }
         bool hw_touch = (raw[0] & 0x80) == 0 && (raw[0] & 0x7F) != 0;
         if (hw_touch && !data->contact_down[slot]) {
             data->contact_down[slot] = true;
             data->contact_x0[slot] = x;
             data->contact_y0[slot] = y;
-            data->contact_start_ms[slot] = k_uptime_get();
+            data->contact_start_ms[slot] = tap_now;
         } else if (!hw_touch && data->contact_down[slot]) {
             data->contact_down[slot] = false;
-            int64_t now = k_uptime_get();
             int32_t dx = x > data->contact_x0[slot] ? x - data->contact_x0[slot]
                                                      : data->contact_x0[slot] - x;
             int32_t dy = y > data->contact_y0[slot] ? y - data->contact_y0[slot]
                                                      : data->contact_y0[slot] - y;
-            bool is_tap = (dx + dy <= 24) && (now - data->contact_start_ms[slot] <= 300);
+            bool is_tap = (dx + dy <= 32) && (tap_now - data->contact_start_ms[slot] <= 350);
             if (is_tap) {
-                if (data->last_tap_ms > 0 && now - data->last_tap_ms <= 250 &&
-                    now - data->last_click_ms >= 180) {
+                int64_t gap = data->last_tap_ms > 0 ? tap_now - data->last_tap_ms : -1;
+                if (gap >= 60 && gap <= 350 && tap_now - data->last_click_ms >= 220) {
                     emit_click = true;
                     data->last_tap_ms = 0;
                 } else {
-                    data->last_tap_ms = now;
+                    data->last_tap_ms = tap_now;
                 }
             }
         }
@@ -317,9 +322,20 @@ static void mxt_work_cb(struct k_work *work) {
     }
 #endif
 
-    /* Fallback: if CHG is still physically low after reading messages, poll at 50 Hz
-     * until it releases so a stuck message cannot freeze touch reporting. */
-    if (gpio_pin_get_raw(config->chg.port, config->chg.pin) == 0) {
+    /* Keep polling at 50 Hz while a contact is down or a first tap is still
+     * eligible for a double-tap: lift-off may not re-assert CHG, so without
+     * this the contact edge would stay latched and the second tap is lost. */
+    bool need_tap_poll = false;
+    for (int slot = 0; slot < 2; slot++) {
+        if (data->contact_down[slot]) {
+            need_tap_poll = true;
+        }
+    }
+    int64_t poll_now = k_uptime_get();
+    if (data->last_tap_ms > 0 && poll_now - data->last_tap_ms <= 380) {
+        need_tap_poll = true;
+    }
+    if (gpio_pin_get_raw(config->chg.port, config->chg.pin) == 0 || need_tap_poll) {
         k_work_reschedule(&data->poll_work, K_MSEC(20));
     }
 }
