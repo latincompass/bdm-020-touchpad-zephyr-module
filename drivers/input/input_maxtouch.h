@@ -46,14 +46,13 @@ struct mxt_data {
     int16_t rel_rem_x;
     int16_t rel_rem_y;
 
-    /* Tap detection for direct REL output: short, low-travel touch segments.
-     * A quick double-tap is merged into a single click. */
-    bool tap_active;
-    int64_t tap_start_ms;
-    int64_t tap_last_move_ms;
-    uint16_t tap_travel;
-    bool tap_short_seen;
-    int64_t tap_short_end_ms;
+    /* Double-tap detection from hardware contact down/up (raw[0]).
+     * Single taps never click; two valid taps within 250 ms emit one click. */
+    bool contact_down[2];
+    uint16_t contact_x0[2];
+    uint16_t contact_y0[2];
+    int64_t contact_start_ms[2];
+    int64_t last_tap_ms;
     int64_t last_click_ms;
 
 #if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_MEM_SCAN)

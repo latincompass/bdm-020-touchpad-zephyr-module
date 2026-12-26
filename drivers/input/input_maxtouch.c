@@ -89,6 +89,10 @@ static void mxt_mem_scan_run(const struct device *dev) {
  * ABS_Z gives consumers per-finger lift state; BTN_TOUCH remains the
  * aggregate transition strobe.
  */
+#if !defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
+static void mxt_emit_click(const struct device *dev);
+#endif
+
 static bool mxt_report_data(const struct device *dev) {
     struct mxt_data *data = dev->data;
     struct mxt_touch *slots = data->touch;
@@ -153,6 +157,9 @@ static bool mxt_report_data(const struct device *dev) {
 
     /* Author-verified BDM-020 live touch snapshots. Byte layout is
      * [status, y_lo, y_hi, x_lo, x_hi, ..] — Y precedes X on this module. */
+#if !defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
+    bool emit_click = false;
+#endif
     const uint16_t block_addr[2] = {0x017E, 0x0184};
     for (int slot = 0; slot < 2; slot++) {
         uint8_t raw[6] = {0};
@@ -196,20 +203,33 @@ static bool mxt_report_data(const struct device *dev) {
         data->direct_last_y[slot] = y;
         data->direct_has_last[slot] = true;
 
-        /* Tap tracking uses raw (unscaled) travel on every coordinate change,
-         * not only when REL output is non-zero. A short low-travel touch
-         * segment becomes a click; a long stroke never holds a key down. */
-        if (raw_dx != 0 || raw_dy != 0) {
+        /* Double-tap from the hardware contact flag proven in the beacon
+         * build: bit 7 = lift-off, low 7 bits = frame counter. A tap is a
+         * contact down/up pair with small NET drift; only two taps within
+         * 250 ms emit one click. Single taps never click. */
+        bool hw_touch = (raw[0] & 0x80) == 0 && (raw[0] & 0x7F) != 0;
+        if (hw_touch && !data->contact_down[slot]) {
+            data->contact_down[slot] = true;
+            data->contact_x0[slot] = x;
+            data->contact_y0[slot] = y;
+            data->contact_start_ms[slot] = k_uptime_get();
+        } else if (!hw_touch && data->contact_down[slot]) {
+            data->contact_down[slot] = false;
             int64_t now = k_uptime_get();
-            if (!data->tap_active || now - data->tap_last_move_ms > 80) {
-                data->tap_active = true;
-                data->tap_start_ms = now;
-                data->tap_travel = 0;
+            int32_t dx = x > data->contact_x0[slot] ? x - data->contact_x0[slot]
+                                                     : data->contact_x0[slot] - x;
+            int32_t dy = y > data->contact_y0[slot] ? y - data->contact_y0[slot]
+                                                     : data->contact_y0[slot] - y;
+            bool is_tap = (dx + dy <= 24) && (now - data->contact_start_ms[slot] <= 300);
+            if (is_tap) {
+                if (data->last_tap_ms > 0 && now - data->last_tap_ms <= 250 &&
+                    now - data->last_click_ms >= 180) {
+                    emit_click = true;
+                    data->last_tap_ms = 0;
+                } else {
+                    data->last_tap_ms = now;
+                }
             }
-            int32_t adx = raw_dx < 0 ? -raw_dx : raw_dx;
-            int32_t ady = raw_dy < 0 ? -raw_dy : raw_dy;
-            data->tap_travel += (uint16_t)(adx + ady);
-            data->tap_last_move_ms = now;
         }
 #endif
             bool lift = (raw[0] & 0x80) != 0;
@@ -231,6 +251,13 @@ static bool mxt_report_data(const struct device *dev) {
         LOG_DBG("direct%d: s=0x%02X x/y=%d,%d touch=%d pending=%d", slot, raw[0], x, y, touching,
                 slots[slot].pending);
     }
+
+#if !defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
+    if (emit_click) {
+        mxt_emit_click(dev);
+        data->last_click_ms = k_uptime_get();
+    }
+#endif
 
 #if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
     /* Diagnostic probe keeps the touch-key path alive. */
@@ -290,43 +317,10 @@ static void mxt_work_cb(struct k_work *work) {
     }
 #endif
 
-#if !defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
-    /* Double-tap ONLY: a single short touch never emits a click, so stray
-     * single touches cannot misclick. The first short, low-travel segment
-     * opens a 200 ms window; a second short segment inside that window emits
-     * ONE click. Strokes, long presses and lone taps never click, and a
-     * 180 ms cooldown prevents repeat clicks. */
-    int64_t now = k_uptime_get();
-    if (data->tap_active && now - data->tap_last_move_ms >= 80) {
-        bool is_short = (data->tap_travel <= 16) && (now - data->tap_start_ms <= 250);
-        if (is_short) {
-            if (data->tap_short_seen && now - data->tap_short_end_ms <= 200 &&
-                now - data->last_click_ms >= 180) {
-                mxt_emit_click(data->dev);
-                data->last_click_ms = now;
-                data->tap_short_seen = false;
-            } else if (!data->tap_short_seen && now - data->last_click_ms >= 180) {
-                data->tap_short_seen = true;
-                data->tap_short_end_ms = now;
-            } else {
-                data->tap_short_seen = false;
-            }
-        } else {
-            data->tap_short_seen = false;
-        }
-        data->tap_active = false;
-    }
-    if (data->tap_short_seen && now - data->tap_short_end_ms > 200) {
-        data->tap_short_seen = false;
-    }
-#endif
-
     /* Fallback: if CHG is still physically low after reading messages, poll at 50 Hz
      * until it releases so a stuck message cannot freeze touch reporting. */
     if (gpio_pin_get_raw(config->chg.port, config->chg.pin) == 0) {
         k_work_reschedule(&data->poll_work, K_MSEC(20));
-    } else if (data->tap_active || data->tap_short_seen) {
-        k_work_reschedule(&data->poll_work, K_MSEC(80));
     }
 }
 
