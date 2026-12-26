@@ -201,7 +201,7 @@ static bool mxt_report_data(const struct device *dev) {
          * segment becomes a click; a long stroke never holds a key down. */
         if (raw_dx != 0 || raw_dy != 0) {
             int64_t now = k_uptime_get();
-            if (!data->tap_active || now - data->tap_last_move_ms > 50) {
+            if (!data->tap_active || now - data->tap_last_move_ms > 80) {
                 data->tap_active = true;
                 data->tap_start_ms = now;
                 data->tap_travel = 0;
@@ -291,28 +291,36 @@ static void mxt_work_cb(struct k_work *work) {
 #endif
 
 #if !defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
-    /* Segment-based tap / double-tap handling. A short low-travel segment
-     * opens a 220 ms merge window: a second short segment inside that window
+    /* Laptop-style tap / double-tap: a very short, low-travel touch segment
+     * opens a 200 ms merge window; a second short segment inside that window
      * (quick double-tap) emits ONE click; a single tap emits one click when
-     * the window expires; a stroke cancels any pending tap. */
+     * the window expires. Strokes and long presses never click, and a 180 ms
+     * cooldown prevents spurious repeat clicks. */
     int64_t now = k_uptime_get();
-    if (data->tap_active && now - data->tap_last_move_ms >= 50) {
-        bool is_short = (data->tap_travel <= 60) && (now - data->tap_start_ms <= 600);
+    if (data->tap_active && now - data->tap_last_move_ms >= 80) {
+        bool is_short = (data->tap_travel <= 24) && (now - data->tap_start_ms <= 250);
         if (is_short) {
-            if (data->tap_short_seen && now - data->tap_short_end_ms <= 220) {
+            if (data->tap_short_seen && now - data->tap_short_end_ms <= 200 &&
+                now - data->last_click_ms >= 180) {
                 mxt_emit_click(data->dev);
+                data->last_click_ms = now;
                 data->tap_short_seen = false;
-            } else {
+            } else if (!data->tap_short_seen && now - data->last_click_ms >= 180) {
                 data->tap_short_seen = true;
                 data->tap_short_end_ms = now;
+            } else {
+                data->tap_short_seen = false;
             }
         } else {
             data->tap_short_seen = false;
         }
         data->tap_active = false;
     }
-    if (data->tap_short_seen && now - data->tap_short_end_ms > 220) {
-        mxt_emit_click(data->dev);
+    if (data->tap_short_seen && now - data->tap_short_end_ms > 200) {
+        if (now - data->last_click_ms >= 180) {
+            mxt_emit_click(data->dev);
+            data->last_click_ms = now;
+        }
         data->tap_short_seen = false;
     }
 #endif
@@ -322,7 +330,7 @@ static void mxt_work_cb(struct k_work *work) {
     if (gpio_pin_get_raw(config->chg.port, config->chg.pin) == 0) {
         k_work_reschedule(&data->poll_work, K_MSEC(20));
     } else if (data->tap_active || data->tap_short_seen) {
-        k_work_reschedule(&data->poll_work, K_MSEC(50));
+        k_work_reschedule(&data->poll_work, K_MSEC(80));
     }
 }
 

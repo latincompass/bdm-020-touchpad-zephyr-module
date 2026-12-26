@@ -54,6 +54,7 @@ struct mxt_data {
     uint16_t tap_travel;
     bool tap_short_seen;
     int64_t tap_short_end_ms;
+    int64_t last_click_ms;
 
 #if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_MEM_SCAN)
     /* Full address range to snapshot, derived from the object table. */
