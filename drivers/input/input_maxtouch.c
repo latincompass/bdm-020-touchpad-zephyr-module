@@ -171,10 +171,12 @@ static bool mxt_report_data(const struct device *dev) {
 #if !defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
         /* Proven xyprobe path: emit REL_X/REL_Y directly from the live
          * coordinate snapshots, scaled to 1/4 (laptop touchpad speed) with
-         * remainder accumulation. No contact-flag gate, no gesture layer. */
+         * remainder accumulation. No contact-flag gate, no gesture layer.
+         * Module is mounted 90 degrees rotated and inverted: physical X is
+         * raw[1..2] negated, physical Y is raw[3..4] negated. */
         if (data->direct_has_last[slot]) {
-            int32_t raw_dx = CLAMP((int32_t)x - (int32_t)data->direct_last_x[slot], -40, 40);
-            int32_t raw_dy = CLAMP((int32_t)y - (int32_t)data->direct_last_y[slot], -40, 40);
+            int32_t raw_dx = CLAMP(-((int32_t)y - (int32_t)data->direct_last_y[slot]), -40, 40);
+            int32_t raw_dy = CLAMP(-((int32_t)x - (int32_t)data->direct_last_x[slot]), -40, 40);
             int32_t tx = raw_dx + data->rel_rem_x;
             int32_t ty = raw_dy + data->rel_rem_y;
             int16_t out_x = (int16_t)(tx / 4);
