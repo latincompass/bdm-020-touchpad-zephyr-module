@@ -249,17 +249,18 @@ static bool mxt_report_data(const struct device *dev) {
             }
 
 #if !defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
-            /* Double-tap from the same contact edges that are proven to track
-             * real fingers above: coordinate change or frame counter opens a
-             * contact, an explicit hardware lift frame closes it. A short,
+            /* Double-tap from the hardware contact/lift bytes confirmed by
+             * the EDGE_DIAG run: 0x01..0x7F (bit7=0, frame counter > 0) is a
+             * finger contact, 0x81..0xFF (bit7=1) is lift-off. A short,
              * low-net-drift pair is a tap; two taps 60..350 ms apart emit ONE
              * click. A single tap, stroke or hold never clicks. */
+            bool hw_contact = (raw[0] & 0x80) == 0 && (raw[0] & 0x7F) != 0;
             int64_t tap_now = k_uptime_get();
             if (data->contact_down[slot] && tap_now - data->contact_start_ms[slot] > 800) {
                 data->contact_down[slot] = false;
                 data->last_tap_ms = 0;
             }
-            if (touching && !data->contact_down[slot]) {
+            if (hw_contact && !data->contact_down[slot]) {
                 data->contact_down[slot] = true;
                 data->contact_x0[slot] = x;
                 data->contact_y0[slot] = y;
@@ -372,7 +373,7 @@ static void mxt_work_cb(struct k_work *work) {
         need_tap_poll = true;
     }
     if (gpio_pin_get_raw(config->chg.port, config->chg.pin) == 0 || need_tap_poll) {
-        k_work_reschedule(&data->poll_work, K_MSEC(20));
+        k_work_reschedule(&data->poll_work, K_MSEC(10));
     }
 #endif
 }
