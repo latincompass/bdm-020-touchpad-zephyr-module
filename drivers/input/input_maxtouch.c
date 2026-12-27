@@ -186,27 +186,35 @@ static bool mxt_report_data(const struct device *dev) {
         int64_t now = k_uptime_get();
         bool lift = (raw[0] & 0x80) != 0;
         bool frame_active = (raw[0] & 0x7F) != 0;
-        int32_t raw_dx = 0;
-        int32_t raw_dy = 0;
+        /* Lift-off, re-contact and click pulses reset the sensor coordinate
+         * snapshot. Never turn a coordinate reset into cursor motion; drop the
+         * baseline so the next real contact frame re-anchors cleanly. */
+        bool motion_reset = lift || (now < data->motion_mute_until_ms);
         if (data->direct_has_last[slot]) {
-            raw_dx = CLAMP(-((int32_t)y - (int32_t)data->direct_last_y[slot]), -80, 80);
-            raw_dy = CLAMP(-((int32_t)x - (int32_t)data->direct_last_x[slot]), -80, 80);
-            int32_t tx = raw_dx * 2 + data->rel_rem_x;
-            int32_t ty = raw_dy * 2 + data->rel_rem_y;
-            int16_t out_x = (int16_t)(tx / 3);
-            int16_t out_y = (int16_t)(ty / 3);
-            data->rel_rem_x = (int16_t)(tx - (int32_t)out_x * 3);
-            data->rel_rem_y = (int16_t)(ty - (int32_t)out_y * 3);
-            if (out_x != 0) {
-                input_report_rel(dev, INPUT_REL_X, out_x, out_y == 0, K_NO_WAIT);
-            }
-            if (out_y != 0) {
-                input_report_rel(dev, INPUT_REL_Y, out_y, true, K_NO_WAIT);
+            int32_t step_dx = -((int32_t)y - (int32_t)data->direct_last_y[slot]);
+            int32_t step_dy = -((int32_t)x - (int32_t)data->direct_last_x[slot]);
+            if (step_dx > 60 || step_dx < -60 || step_dy > 60 || step_dy < -60) {
+                motion_reset = true;
+            } else if (!motion_reset) {
+                int32_t raw_dx = CLAMP(step_dx, -80, 80);
+                int32_t raw_dy = CLAMP(step_dy, -80, 80);
+                int32_t tx = raw_dx * 2 + data->rel_rem_x;
+                int32_t ty = raw_dy * 2 + data->rel_rem_y;
+                int16_t out_x = (int16_t)(tx / 3);
+                int16_t out_y = (int16_t)(ty / 3);
+                data->rel_rem_x = (int16_t)(tx - (int32_t)out_x * 3);
+                data->rel_rem_y = (int16_t)(ty - (int32_t)out_y * 3);
+                if (out_x != 0) {
+                    input_report_rel(dev, INPUT_REL_X, out_x, out_y == 0, K_NO_WAIT);
+                }
+                if (out_y != 0) {
+                    input_report_rel(dev, INPUT_REL_Y, out_y, true, K_NO_WAIT);
+                }
             }
         }
         data->direct_last_x[slot] = x;
         data->direct_last_y[slot] = y;
-        data->direct_has_last[slot] = true;
+        data->direct_has_last[slot] = !motion_reset;
 
         /* Double-tap from live coordinate snapshots ONLY. The raw[0] low-7-bit
          * frame counter can keep toggling while the finger is stationary, so
@@ -266,6 +274,10 @@ static bool mxt_report_data(const struct device *dev) {
     if (emit_click) {
         mxt_emit_click(dev);
         data->last_click_ms = k_uptime_get();
+        data->motion_mute_until_ms = data->last_click_ms + 60;
+        for (int slot = 0; slot < 2; slot++) {
+            data->direct_has_last[slot] = false;
+        }
     }
 #endif
 
