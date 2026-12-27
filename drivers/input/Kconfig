@@ -26,6 +26,15 @@ config INPUT_MICROCHIP_MAXTOUCH_MEM_SCAN
       Diagnostic only. Diffs the full 0x0000..0x07FF register table against
       the previous snapshot on every CHG edge and logs changed bytes.
 
+config INPUT_MICROCHIP_MAXTOUCH_LIGHT_TAP
+    bool "Lower T100 detection integrator to one frame for light taps"
+    depends on INPUT_MICROCHIP_MAXTOUCH
+    help
+      Single-variable tuning: set T100 tchdidown=1 and tchdiup=1 so a brief
+      tap survives chip-level detection integrator confirmation. Factory gain,
+      touch threshold, movement hysteresis and all other object bytes are
+      written back unchanged.
+
 config INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE
     bool "Emit a REL_X pulse whenever the touch controller reports activity"
     depends on INPUT_MICROCHIP_MAXTOUCH
