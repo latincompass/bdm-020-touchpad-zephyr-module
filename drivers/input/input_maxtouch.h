@@ -58,6 +58,8 @@ struct mxt_data {
     int64_t last_tap_ms;
     int64_t last_click_ms;
     int64_t stroke_block_until_ms;
+    int64_t last_coord_ms;
+    uint16_t recent_travel;
     uint16_t last_tap_x;
     uint16_t last_tap_y;
 
