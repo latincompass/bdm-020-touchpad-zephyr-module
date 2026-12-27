@@ -50,6 +50,7 @@ struct mxt_data {
     /* Double-tap detection from hardware contact down/up (raw[0]).
      * Single taps never click; two valid taps within 250 ms emit one click. */
     bool contact_down[2];
+    bool contact_tap_eligible[2];
     uint16_t contact_x0[2];
     uint16_t contact_y0[2];
     uint16_t contact_travel[2];
