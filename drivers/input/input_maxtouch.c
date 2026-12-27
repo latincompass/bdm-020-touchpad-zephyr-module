@@ -552,7 +552,7 @@ static bool mxt_report_data(const struct device *dev) {
         probe_any_touching |= slots[slot].touching;
     }
     if (probe_any_touching != data->prev_any_touching) {
-        input_report_key(dev, INPUT_BTN_TOUCH, probe_any_touching, true, K_FOREVER);
+        input_report_key(dev, INPUT_BTN_TOUCH, probe_any_touching, true, K_NO_WAIT);
     }
     data->prev_any_touching = probe_any_touching;
 #else
@@ -569,9 +569,13 @@ static void mxt_emit_click(const struct device *dev) {
     /* ZMK's input_listener only builds/sends an HID mouse report when
      * evt->sync is true. Both press and release MUST be synced separately,
      * otherwise button_set and button_clear cancel in the same report. */
-    input_report_key(dev, INPUT_BTN_TOUCH, true, true, K_FOREVER);
+    /* Never use K_FOREVER here: input_report_key runs on the system
+     * workqueue, so a stalled split-BLE consumer would deadlock mxt_work_cb
+     * and freeze cursor motion permanently. sync=true is what makes ZMK's
+     * input_listener emit the HID report; timeout only controls queue wait. */
+    input_report_key(dev, INPUT_BTN_TOUCH, true, true, K_NO_WAIT);
     k_sleep(K_MSEC(21));
-    input_report_key(dev, INPUT_BTN_TOUCH, false, true, K_FOREVER);
+    input_report_key(dev, INPUT_BTN_TOUCH, false, true, K_NO_WAIT);
 }
 #endif
 
