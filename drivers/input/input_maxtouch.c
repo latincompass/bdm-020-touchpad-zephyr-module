@@ -476,6 +476,16 @@ static bool mxt_report_data(const struct device *dev) {
             }
 
 #if !defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
+#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_ANY_CONTACT_CLICK)
+            /* Contact-down edge with no duration or drift filter: any touch
+             * the chip reports produces exactly one short click, and the
+             * latched touching state keeps it from firing again until lift. */
+            int64_t tap_now = k_uptime_get();
+            if (touching && !prev_touching &&
+                tap_now - data->last_click_ms >= 220) {
+                emit_click = true;
+            }
+#else
             /* Software double-tap fallback from raw[0] contact/lift edges.
              * Coexists with the optional T24/T93 hardware path; both check
              * last_click_ms so a single double-tap can never fire twice. */
@@ -522,6 +532,7 @@ static bool mxt_report_data(const struct device *dev) {
 #endif
                 }
             }
+#endif
 #endif
         LOG_DBG("direct%d: s=0x%02X x/y=%d,%d touch=%d pending=%d", slot, raw[0], x, y, touching,
                 slots[slot].pending);
@@ -621,6 +632,11 @@ static void mxt_work_cb(struct k_work *work) {
         if (data->contact_down[slot]) {
             need_tap_poll = true;
         }
+#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_ANY_CONTACT_CLICK)
+        if (data->touch[slot].touching) {
+            need_tap_poll = true;
+        }
+#endif
     }
     int64_t poll_now = k_uptime_get();
     if (data->last_tap_ms > 0 && poll_now - data->last_tap_ms <= 380) {
