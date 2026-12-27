@@ -218,19 +218,38 @@ static bool mxt_report_data(const struct device *dev) {
          * silence or an explicit lift byte; two short, low-net-drift segments
          * 20..450 ms apart emit ONE click. Single taps and strokes never click. */
         if (coord_changed) {
+            uint16_t sx = x > prev_x ? x - prev_x : prev_x - x;
+            uint16_t sy = y > prev_y ? y - prev_y : prev_y - y;
+            uint16_t step = sx + sy;
+            bool had_prev = data->direct_has_last[slot];
+
             if (!data->contact_down[slot]) {
                 data->contact_down[slot] = true;
                 data->contact_x0[slot] = x;
                 data->contact_y0[slot] = y;
                 data->contact_travel[slot] = 0;
                 data->contact_start_ms[slot] = now;
-            } else if (data->direct_has_last[slot]) {
-                /* Accumulate travel inside the segment. A stroke chopped into
-                 * short pieces by lift/silence must not pose as several taps. */
-                uint16_t sx = x > prev_x ? x - prev_x : prev_x - x;
-                uint16_t sy = y > prev_y ? y - prev_y : prev_y - y;
-                data->contact_travel[slot] =
-                    MIN(data->contact_travel[slot] + sx + sy, 1000);
+            } else if (had_prev) {
+                data->contact_travel[slot] = MIN(data->contact_travel[slot] + step, 1000);
+            }
+
+            /* A stroke can be chopped into many short low-travel segments by
+             * lift/silence, so per-segment drift alone cannot separate a
+             * stroke from a double tap. Track total travel across the whole
+             * continuous motion window, and only release the gate after a real
+             * still interval (>100 ms). Re-contact frames (no previous
+             * baseline) are excluded so coordinate resets do not count. */
+            if (now - data->last_coord_ms > 100) {
+                data->recent_travel = 0;
+                data->stroke_block_until_ms = 0;
+            }
+            if (had_prev) {
+                data->recent_travel = MIN(data->recent_travel + step, 1000);
+                data->last_coord_ms = now;
+                if (data->recent_travel >= 60) {
+                    data->stroke_block_until_ms = now + 300;
+                    data->last_tap_ms = 0;
+                }
             }
             data->contact_last_ms[slot] = now;
         }
@@ -293,6 +312,9 @@ static bool mxt_report_data(const struct device *dev) {
         mxt_emit_click(dev);
         data->last_click_ms = k_uptime_get();
         data->motion_mute_until_ms = data->last_click_ms + 40;
+        data->recent_travel = 0;
+        data->stroke_block_until_ms = 0;
+        data->last_coord_ms = 0;
         for (int slot = 0; slot < 2; slot++) {
             data->direct_has_last[slot] = false;
         }
