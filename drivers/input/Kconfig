@@ -47,3 +47,13 @@ config INPUT_MICROCHIP_MAXTOUCH_EDGE_DIAG
         cat3 (0x81..0xFF)    -> -Y (down)
       This reveals the true contact/lift byte sequence on a touch-and-lift
       without SWD/RTT logging.
+
+config INPUT_MICROCHIP_MAXTOUCH_MSG_DIAG
+    bool "Encode T5 report IDs as cursor direction steps"
+    depends on INPUT_MICROCHIP_MAXTOUCH
+    help
+      Diagnostic only. Emits one 30-count cursor step for every T5 message:
+      T100 touch report IDs -> vertical step (+Y/-Y by DETECT bit),
+      all other report IDs (e.g. T15 key array / physical click button)
+      -> horizontal step (+X/-X by DETECT bit). Reveals which message
+      channel carries the mechanical touchpad button without SWD/RTT.

@@ -126,6 +126,19 @@ static bool mxt_report_data(const struct device *dev) {
                 }
 
                 int finger_idx = (int)rid - (int)data->t100_first_report_id - 2;
+#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_MSG_DIAG)
+                {
+                    bool det = (msg[1] & 0x80) != 0;
+                    if (finger_idx >= 0 && finger_idx < 2) {
+                        /* T100 touch report -> vertical step */
+                        input_report_rel(dev, INPUT_REL_Y, det ? 30 : -30, true, K_NO_WAIT);
+                    } else {
+                        /* Any other report (T15 key array / button) -> horizontal step */
+                        input_report_rel(dev, INPUT_REL_X, det ? -30 : 30, true, K_NO_WAIT);
+                    }
+                    continue;
+                }
+#endif
                 if (finger_idx < 0 || finger_idx >= 2) {
                     LOG_DBG("msg %d/%d: rid=%d data=%02X %02X %02X %02X %02X", i + 1, msg_count,
                             rid, msg[1], msg[2], msg[3], msg[4], msg[5]);
@@ -154,6 +167,10 @@ static bool mxt_report_data(const struct device *dev) {
             }
         }
     }
+
+#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_MSG_DIAG)
+    return activity;
+#endif
 
     /* Author-verified BDM-020 live touch snapshots. Byte layout is
      * [status, y_lo, y_hi, x_lo, x_hi, ..] — Y precedes X on this module. */
@@ -328,7 +345,8 @@ static void mxt_work_cb(struct k_work *work) {
     struct mxt_data *data = CONTAINER_OF(work, struct mxt_data, work);
     const struct mxt_config *config = data->dev->config;
 
-#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_EDGE_DIAG)
+#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_EDGE_DIAG) || \
+    defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_MSG_DIAG)
     (void)config;
 #endif
 
@@ -356,7 +374,8 @@ static void mxt_work_cb(struct k_work *work) {
     }
 #endif
 
-#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_EDGE_DIAG)
+#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_EDGE_DIAG) || \
+    defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_MSG_DIAG)
     k_work_reschedule(&data->poll_work, K_MSEC(20));
 #else
     /* Keep polling at 50 Hz while a contact is down or a first tap is still
