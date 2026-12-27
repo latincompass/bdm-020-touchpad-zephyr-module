@@ -67,3 +67,11 @@ config INPUT_MICROCHIP_MAXTOUCH_T24_PROBE
       object table and T24/T93 configuration bytes, then continuously polls
       T5 and maps T24 gesture events (TAP / DOUBLE_TAP / etc.) and T100
       DETECT messages to cursor direction steps. Never writes any object.
+
+config INPUT_MICROCHIP_MAXTOUCH_T24_CLICK
+    bool "Enable mXT144U T24/T93 hardware double-tap as a single click"
+    depends on INPUT_MICROCHIP_MAXTOUCH
+    help
+      Enable the on-chip T24 one-touch gesture processor and T93 touch
+      sequence logger (CTRL ENABLE|RPTEN), then map the hardware DOUBLE_TAP
+      event on T5 to one HID click. Single TAP events are ignored.

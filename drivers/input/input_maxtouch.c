@@ -226,6 +226,9 @@ static bool mxt_report_data(const struct device *dev) {
     struct mxt_data *data = dev->data;
     struct mxt_touch *slots = data->touch;
     bool activity = false;
+#if !defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
+    bool emit_click = false;
+#endif
 
 #if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_T24_PROBE)
     if (!data->t24_probe_ready) {
@@ -318,6 +321,23 @@ static bool mxt_report_data(const struct device *dev) {
                     continue;
                 }
 
+#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_T24_CLICK)
+                /* Hardware gesture events come straight from the chip.
+                 * T24 0x04 = DOUBLE_TAP; T93 status != 0 = double tap.
+                 * T24 0x03 = TAP is deliberately ignored so single taps
+                 * never produce a click. */
+                bool is_t24 = data->t24_report_ids > 0 && rid >= data->t24_report_id &&
+                              rid < (int)data->t24_report_id + data->t24_report_ids;
+                bool is_t93 = data->t93_report_ids > 0 && rid == data->t93_report_id;
+                if (is_t24 || is_t93) {
+                    bool dbl = is_t24 ? (msg[1] == 0x04) : (msg[1] != 0);
+                    if (dbl && k_uptime_get() - data->last_click_ms >= 220) {
+                        emit_click = true;
+                    }
+                    continue;
+                }
+#endif
+
                 int finger_idx = (int)rid - (int)data->t100_first_report_id - 2;
 #if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_MSG_DIAG)
                 {
@@ -367,9 +387,6 @@ static bool mxt_report_data(const struct device *dev) {
 
     /* Author-verified BDM-020 live touch snapshots. Byte layout is
      * [status, y_lo, y_hi, x_lo, x_hi, ..] — Y precedes X on this module. */
-#if !defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
-    bool emit_click = false;
-#endif
     const uint16_t block_addr[2] = {0x017E, 0x0184};
     for (int slot = 0; slot < 2; slot++) {
         uint8_t raw[6] = {0};
@@ -458,7 +475,11 @@ static bool mxt_report_data(const struct device *dev) {
                 activity = true;
             }
 
-#if !defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
+#if !defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE) && \
+    !defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_T24_CLICK)
+            /* Software double-tap fallback from raw[0] contact/lift edges.
+             * Disabled when the chip's own T24/T93 gesture engine handles
+             * double-tap, so the two paths can never double-fire. */
             /* Double-tap from the hardware contact/lift bytes confirmed by
              * the EDGE_DIAG run: 0x01..0x7F (bit7=0, frame counter > 0) is a
              * finger contact, 0x81..0xFF (bit7=1) is lift-off. A short,
@@ -694,7 +715,6 @@ static int mxt_load_object_table(const struct device *dev, struct mxt_informatio
             data->t100_first_report_id = report_id;
             data->t100_report_ids = report_ids;
             break;
-#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_T24_PROBE)
         case 24:
             data->t24_address = addr;
             data->t24_size = size;
@@ -707,6 +727,7 @@ static int mxt_load_object_table(const struct device *dev, struct mxt_informatio
             data->t93_report_id = report_id;
             data->t93_report_ids = report_ids;
             break;
+#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_T24_PROBE)
         case 15:
             data->t15_address = addr;
             data->t15_report_ids = report_ids;
@@ -836,6 +857,37 @@ static int mxt_load_config(const struct device *dev,
         LOG_DBG("T100 wrote  : ctrl=0x%02X numtch=%d gain=%d tchthr=%d tchhyst=%d", t100_veri.ctrl,
                 t100_veri.numtch, t100_veri.gain, t100_veri.tchthr, t100_veri.tchhyst);
     }
+
+#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_T24_CLICK)
+    /* Turn on the chip's own gesture engines without replacing the factory
+     * tuning: only set CTRL ENABLE|RPTEN (bit0|bit1) so T24/T93 start
+     * emitting TAP / DOUBLE_TAP messages on T5. */
+    if (data->t24_address && data->t24_size >= 6) {
+        uint8_t t24_cfg[32];
+        uint8_t len = data->t24_size <= sizeof(t24_cfg) ? data->t24_size : sizeof(t24_cfg);
+        ret = mxt_seq_read(dev, data->t24_address, t24_cfg, len);
+        if (ret == 0) {
+            LOG_DBG("T24 factory: ctrl=0x%02X tap_timeout=%d", t24_cfg[0], t24_cfg[5]);
+            t24_cfg[0] |= 0x03;
+            ret = mxt_seq_write(dev, data->t24_address, t24_cfg, len);
+            if (ret < 0) {
+                LOG_ERR("Failed to enable T24: %d", ret);
+            }
+        }
+    }
+    if (data->t93_address) {
+        uint8_t t93_ctrl = 0;
+        ret = mxt_seq_read(dev, data->t93_address, &t93_ctrl, 1);
+        if (ret == 0) {
+            LOG_DBG("T93 factory: ctrl=0x%02X", t93_ctrl);
+            t93_ctrl |= 0x03;
+            ret = mxt_seq_write(dev, data->t93_address, &t93_ctrl, 1);
+            if (ret < 0) {
+                LOG_ERR("Failed to enable T93: %d", ret);
+            }
+        }
+    }
+#endif
 
     return 0;
 }
