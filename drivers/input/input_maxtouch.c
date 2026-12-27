@@ -89,135 +89,6 @@ static void mxt_mem_scan_run(const struct device *dev) {
  * ABS_Z gives consumers per-finger lift state; BTN_TOUCH remains the
  * aggregate transition strobe.
  */
-#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_T24_PROBE)
-/* Read-only T24/T93 probe encoding (no SWD/RTT required). The banner repeats
- * three times so the BLE split link has time to come up; every round starts
- * with four UP steps as a sync header.
- *   UP    (REL_Y -30) x4 = start of a banner round
- *   DOWN  (REL_Y +30)    = byte separator
- *   RIGHT (REL_X +30)    = bit 1
- *   LEFT  (REL_X -30)    = bit 0
- * Bits are emitted MSB (b3) first, so each byte is 5 cursor steps:
- *   "下,右,左,右,左" = 0b1010 = 0x0A.
- */
-#define MXT_PROBE_STEP 30
-#define MXT_PROBE_GAP_MS 300
-#define MXT_PROBE_START_DELAY_MS 5000
-#define MXT_PROBE_ROUND_GAP_MS 2000
-#define MXT_PROBE_ROUNDS 3
-#define MXT_PROBE_FIELDS 1
-#define MXT_PROBE_FIELD_STEPS 2
-#define MXT_PROBE_HEADER_STEPS 4
-#define MXT_PROBE_END_STEPS 3
-#define MXT_PROBE_TOTAL_STEPS \
-    (MXT_PROBE_HEADER_STEPS + MXT_PROBE_FIELDS * MXT_PROBE_FIELD_STEPS + MXT_PROBE_END_STEPS)
-
-static void mxt_probe_step_now(const struct device *dev, int16_t dx, int16_t dy) {
-    if (dx != 0) {
-        input_report_rel(dev, INPUT_REL_X, dx, dy == 0, K_NO_WAIT);
-    }
-    if (dy != 0) {
-        input_report_rel(dev, INPUT_REL_Y, dy, true, K_NO_WAIT);
-    }
-}
-
-static void mxt_probe_byte(const struct device *dev, uint8_t value) {
-    mxt_probe_step_now(dev, 0, MXT_PROBE_STEP);
-    for (int bit = 3; bit >= 0; bit--) {
-        mxt_probe_step_now(dev, ((value >> bit) & 1) ? MXT_PROBE_STEP : -MXT_PROBE_STEP, 0);
-    }
-}
-
-static uint8_t mxt_probe_cfg_byte(const struct device *dev, uint16_t addr, uint8_t offset) {
-    uint8_t val = 0xFF;
-    if (addr != 0 && mxt_seq_read(dev, addr + offset, &val, 1) != 0) {
-        val = 0xFF;
-    }
-    return val;
-}
-
-static bool mxt_probe_bool(const struct device *dev, uint8_t idx) {
-    const struct mxt_data *data = dev->data;
-    uint8_t t24_ctrl = mxt_probe_cfg_byte(dev, data->t24_address, 0);
-    uint8_t t93_ctrl = mxt_probe_cfg_byte(dev, data->t93_address, 0);
-    switch (idx) {
-    case 0:
-        return data->t24_size > 0; /* T24 object present */
-    case 1:
-        return data->t24_report_ids > 0; /* T24 reports to T5 */
-    case 2:
-        return (t24_ctrl & 0x01) != 0; /* T24 CTRL bit0 = ENABLE */
-    case 3:
-        return (t24_ctrl & 0x02) != 0; /* T24 CTRL bit1 = RPTEN */
-    case 4:
-        return (t24_ctrl & 0x80) != 0; /* T24 CTRL bit7 = SWAPXY / cfg flag */
-    case 5:
-        return data->t93_size > 0; /* T93 object present */
-    case 6:
-        return (t93_ctrl & 0x01) != 0; /* T93 CTRL bit0 = ENABLE */
-    case 7:
-        return data->t5_msg_size >= 7; /* T5 stride 7 (with CRC) vs 6 */
-    default:
-        return false;
-    }
-}
-
-static void mxt_t24_probe_tick(const struct device *dev) {
-    struct mxt_data *data = dev->data;
-    int64_t now = k_uptime_get();
-
-    if (data->probe_phase == 0) {
-        if (now >= data->probe_next_ms) {
-            data->probe_phase = 1;
-            data->probe_round = 0;
-            data->probe_idx = 0;
-            data->probe_next_ms = now;
-        }
-        return;
-    }
-    if (data->probe_phase == 2) {
-        if (now >= data->probe_next_ms) {
-            data->probe_phase = 1;
-            data->probe_round++;
-            data->probe_idx = 0;
-            data->probe_next_ms = now;
-        }
-        return;
-    }
-    if (data->probe_phase != 1 || now < data->probe_next_ms) {
-        return;
-    }
-    data->probe_next_ms = now + MXT_PROBE_GAP_MS;
-
-    uint8_t idx = data->probe_idx++;
-    if (idx < MXT_PROBE_HEADER_STEPS) {
-        mxt_probe_step_now(dev, 0, -MXT_PROBE_STEP);
-    } else if (idx < MXT_PROBE_HEADER_STEPS + MXT_PROBE_FIELDS * MXT_PROBE_FIELD_STEPS) {
-        uint8_t pos = idx - MXT_PROBE_HEADER_STEPS;
-        uint8_t field = pos / MXT_PROBE_FIELD_STEPS;
-        uint8_t sub = pos % MXT_PROBE_FIELD_STEPS;
-        if (sub == 0) {
-            mxt_probe_step_now(dev, 0, MXT_PROBE_STEP);
-        } else {
-            mxt_probe_step_now(dev, mxt_probe_bool(dev, field) ? MXT_PROBE_STEP
-                                                              : -MXT_PROBE_STEP,
-                               0);
-        }
-    } else if (idx < MXT_PROBE_TOTAL_STEPS) {
-        mxt_probe_step_now(dev, 0, MXT_PROBE_STEP);
-    }
-
-    if (data->probe_idx >= MXT_PROBE_TOTAL_STEPS) {
-        if (data->probe_round + 1 < MXT_PROBE_ROUNDS) {
-            data->probe_phase = 2;
-            data->probe_next_ms = now + MXT_PROBE_ROUND_GAP_MS;
-        } else {
-            data->probe_phase = 3;
-        }
-    }
-}
-#endif
-
 #if !defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
 static void mxt_emit_click(const struct device *dev);
 #endif
@@ -226,73 +97,6 @@ static bool mxt_report_data(const struct device *dev) {
     struct mxt_data *data = dev->data;
     struct mxt_touch *slots = data->touch;
     bool activity = false;
-#if !defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
-    bool emit_click = false;
-#endif
-
-#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_T24_PROBE)
-    if (!data->t24_probe_ready) {
-        /* Init-time drain: consume pending messages without emitting steps. */
-        return false;
-    }
-    bool live = (data->probe_phase == 3);
-    if (data->t44_message_count_address && data->t5_message_processor_address) {
-        uint8_t count = 0;
-        if (mxt_seq_read(dev, data->t44_message_count_address, &count, 1) == 0 &&
-            count > 0 && count < MXT_RPTID_NOMSG) {
-            uint8_t msg[16];
-            uint8_t stride = data->t5_msg_size ? data->t5_msg_size : 6U;
-            if (stride > sizeof(msg)) {
-                stride = sizeof(msg);
-            }
-            for (int i = 0; i < count; i++) {
-                if (mxt_seq_read(dev, data->t5_message_processor_address, msg, stride) != 0 ||
-                    msg[0] == MXT_RPTID_NOMSG) {
-                    break;
-                }
-                if (!live) {
-                    /* Drain only while the banner is streaming so CHG clears. */
-                    continue;
-                }
-                uint8_t rid = msg[0];
-                bool is_t24 = data->t24_report_ids > 0 &&
-                              rid >= data->t24_report_id &&
-                              rid < (int)data->t24_report_id + data->t24_report_ids;
-                bool is_t93 = data->t93_report_ids > 0 &&
-                              rid >= data->t93_report_id &&
-                              rid < (int)data->t93_report_id + data->t93_report_ids;
-                bool is_t100 = data->t100_report_ids > 0 &&
-                               rid >= data->t100_first_report_id &&
-                               rid < (int)data->t100_first_report_id + data->t100_report_ids;
-                if (is_t24) {
-                    uint8_t ev = msg[1];
-                    if (ev == 0x03) {
-                        /* T24 TAP -> RIGHT */
-                        mxt_probe_step_now(dev, MXT_PROBE_STEP, 0);
-                    } else if (ev == 0x04) {
-                        /* T24 DOUBLE_TAP -> LEFT */
-                        mxt_probe_step_now(dev, -MXT_PROBE_STEP, 0);
-                    } else {
-                        /* Any other T24 event -> DOWN + 4-bit event code */
-                        mxt_probe_byte(dev, ev);
-                    }
-                } else if (is_t93) {
-                    mxt_probe_byte(dev, msg[1]);
-                } else if (is_t100) {
-                    bool det = (msg[1] & MXT_T100_DETECT) != 0;
-                    if (det && !data->prev_t100_detect) {
-                        /* T100 DETECT rising edge -> UP */
-                        mxt_probe_step_now(dev, 0, -MXT_PROBE_STEP);
-                    }
-                    data->prev_t100_detect = det;
-                }
-            }
-            return true;
-        }
-        return false;
-    }
-    return false;
-#endif
 
     if (data->t44_message_count_address && data->t5_message_processor_address) {
         uint8_t msg_count = 0;
@@ -321,37 +125,7 @@ static bool mxt_report_data(const struct device *dev) {
                     continue;
                 }
 
-#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_T24_CLICK)
-                /* Hardware gesture events come straight from the chip.
-                 * T24 0x04 = DOUBLE_TAP; T93 status != 0 = double tap.
-                 * T24 0x03 = TAP is deliberately ignored so single taps
-                 * never produce a click. */
-                bool is_t24 = data->t24_report_ids > 0 && rid >= data->t24_report_id &&
-                              rid < (int)data->t24_report_id + data->t24_report_ids;
-                bool is_t93 = data->t93_report_ids > 0 && rid == data->t93_report_id;
-                if (is_t24 || is_t93) {
-                    bool dbl = is_t24 ? (msg[1] == 0x04) : (msg[1] != 0);
-                    if (dbl && k_uptime_get() - data->last_click_ms >= 220) {
-                        emit_click = true;
-                    }
-                    continue;
-                }
-#endif
-
                 int finger_idx = (int)rid - (int)data->t100_first_report_id - 2;
-#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_MSG_DIAG)
-                {
-                    bool det = (msg[1] & 0x80) != 0;
-                    if (finger_idx >= 0 && finger_idx < 2) {
-                        /* T100 touch report -> vertical step */
-                        input_report_rel(dev, INPUT_REL_Y, det ? 30 : -30, true, K_NO_WAIT);
-                    } else {
-                        /* Any other report (T15 key array / button) -> horizontal step */
-                        input_report_rel(dev, INPUT_REL_X, det ? -30 : 30, true, K_NO_WAIT);
-                    }
-                    continue;
-                }
-#endif
                 if (finger_idx < 0 || finger_idx >= 2) {
                     LOG_DBG("msg %d/%d: rid=%d data=%02X %02X %02X %02X %02X", i + 1, msg_count,
                             rid, msg[1], msg[2], msg[3], msg[4], msg[5]);
@@ -381,12 +155,11 @@ static bool mxt_report_data(const struct device *dev) {
         }
     }
 
-#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_MSG_DIAG)
-    return activity;
-#endif
-
     /* Author-verified BDM-020 live touch snapshots. Byte layout is
      * [status, y_lo, y_hi, x_lo, x_hi, ..] — Y precedes X on this module. */
+#if !defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
+    bool emit_click = false;
+#endif
     const uint16_t block_addr[2] = {0x017E, 0x0184};
     for (int slot = 0; slot < 2; slot++) {
         uint8_t raw[6] = {0};
@@ -395,32 +168,6 @@ static bool mxt_report_data(const struct device *dev) {
         }
         uint16_t y = raw[1] | (raw[2] << 8);
         uint16_t x = raw[3] | (raw[4] << 8);
-#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_EDGE_DIAG)
-        (void)x;
-        (void)y;
-        if (slot == 0) {
-            uint8_t st = raw[0];
-            int8_t cat = (st & 0x80) ? ((st & 0x7F) ? 3 : 1) : ((st & 0x7F) ? 2 : 0);
-            if (data->diag_last_cat >= 0 && cat != data->diag_last_cat) {
-                int16_t dx = 0;
-                int16_t dy = 0;
-                switch (cat) {
-                case 0: dx = 30; break;  /* 0x00          -> right */
-                case 1: dx = -30; break; /* 0x80          -> left  */
-                case 2: dy = 30; break;  /* 0x01..0x7F    -> up    */
-                case 3: dy = -30; break; /* 0x81..0xFF    -> down  */
-                }
-                if (dx != 0) {
-                    input_report_rel(dev, INPUT_REL_X, dx, dy == 0, K_NO_WAIT);
-                }
-                if (dy != 0) {
-                    input_report_rel(dev, INPUT_REL_Y, dy, true, K_NO_WAIT);
-                }
-            }
-            data->diag_last_cat = cat;
-        }
-        continue;
-#endif
 #if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
         if (data->probe_direct_seen[slot]) {
             data->probe_direct_dx += (int16_t)y - (int16_t)data->probe_direct_x[slot];
@@ -456,6 +203,34 @@ static bool mxt_report_data(const struct device *dev) {
         data->direct_last_y[slot] = y;
         data->direct_has_last[slot] = true;
 
+        /* Double-tap from the hardware contact flag proven in the beacon
+         * build: bit 7 = lift-off, low 7 bits = frame counter. A tap is a
+         * contact down/up pair with small NET drift; only two taps within
+         * 250 ms emit one click. Single taps never click. */
+        bool hw_touch = (raw[0] & 0x80) == 0 && (raw[0] & 0x7F) != 0;
+        if (hw_touch && !data->contact_down[slot]) {
+            data->contact_down[slot] = true;
+            data->contact_x0[slot] = x;
+            data->contact_y0[slot] = y;
+            data->contact_start_ms[slot] = k_uptime_get();
+        } else if (!hw_touch && data->contact_down[slot]) {
+            data->contact_down[slot] = false;
+            int64_t now = k_uptime_get();
+            int32_t dx = x > data->contact_x0[slot] ? x - data->contact_x0[slot]
+                                                     : data->contact_x0[slot] - x;
+            int32_t dy = y > data->contact_y0[slot] ? y - data->contact_y0[slot]
+                                                     : data->contact_y0[slot] - y;
+            bool is_tap = (dx + dy <= 24) && (now - data->contact_start_ms[slot] <= 300);
+            if (is_tap) {
+                if (data->last_tap_ms > 0 && now - data->last_tap_ms <= 250 &&
+                    now - data->last_click_ms >= 180) {
+                    emit_click = true;
+                    data->last_tap_ms = 0;
+                } else {
+                    data->last_tap_ms = now;
+                }
+            }
+        }
 #endif
             bool lift = (raw[0] & 0x80) != 0;
             bool coord_changed = (x != slots[slot].x || y != slots[slot].y);
@@ -465,8 +240,7 @@ static bool mxt_report_data(const struct device *dev) {
              * signals lift-off. */
             bool touching = !lift && (coord_changed || slots[slot].touching ||
                                       (raw[0] & 0x7F) != 0);
-            bool prev_touching = slots[slot].touching;
-            bool changed = coord_changed || (touching != prev_touching);
+            bool changed = coord_changed || (touching != slots[slot].touching);
             if (changed) {
                 slots[slot].x = x;
                 slots[slot].y = y;
@@ -474,66 +248,6 @@ static bool mxt_report_data(const struct device *dev) {
                 slots[slot].pending = true;
                 activity = true;
             }
-
-#if !defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
-#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_ANY_CONTACT_CLICK)
-            /* Contact-down edge with no duration or drift filter: any touch
-             * the chip reports produces exactly one short click, and the
-             * latched touching state keeps it from firing again until lift. */
-            int64_t tap_now = k_uptime_get();
-            if (touching && !prev_touching &&
-                tap_now - data->last_click_ms >= 220) {
-                emit_click = true;
-            }
-#else
-            /* Software double-tap fallback from raw[0] contact/lift edges.
-             * Coexists with the optional T24/T93 hardware path; both check
-             * last_click_ms so a single double-tap can never fire twice. */
-            /* Double-tap from the hardware contact/lift bytes confirmed by
-             * the EDGE_DIAG run: 0x01..0x7F (bit7=0, frame counter > 0) is a
-             * finger contact, 0x81..0xFF (bit7=1) is lift-off. A short,
-             * low-net-drift pair is a tap; two taps 60..350 ms apart emit ONE
-             * click. A single tap, stroke or hold never clicks. */
-            bool hw_contact = (raw[0] & 0x80) == 0 && (raw[0] & 0x7F) != 0;
-            int64_t tap_now = k_uptime_get();
-            if (data->contact_down[slot] && tap_now - data->contact_start_ms[slot] > 800) {
-                data->contact_down[slot] = false;
-                data->last_tap_ms = 0;
-            }
-            if (hw_contact && !data->contact_down[slot]) {
-                data->contact_down[slot] = true;
-                data->contact_x0[slot] = x;
-                data->contact_y0[slot] = y;
-                data->contact_start_ms[slot] = tap_now;
-            } else if (lift && data->contact_down[slot]) {
-                data->contact_down[slot] = false;
-                int32_t dx = x > data->contact_x0[slot] ? x - data->contact_x0[slot]
-                                                         : data->contact_x0[slot] - x;
-                int32_t dy = y > data->contact_y0[slot] ? y - data->contact_y0[slot]
-                                                         : data->contact_y0[slot] - y;
-                bool is_tap = (dx + dy <= 32) && (tap_now - data->contact_start_ms[slot] <= 350);
-                if (is_tap) {
-#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_SINGLE_TAP_CLICK)
-                    /* One confirmed short light tap = one click. The chip
-                     * already rejected hover/noise via T100 detection, and
-                     * the 220 ms cooldown prevents contact bounce double
-                     * clicks. */
-                    if (tap_now - data->last_click_ms >= 220) {
-                        emit_click = true;
-                    }
-#else
-                    int64_t gap = data->last_tap_ms > 0 ? tap_now - data->last_tap_ms : -1;
-                    if (gap >= 60 && gap <= 350 && tap_now - data->last_click_ms >= 220) {
-                        emit_click = true;
-                        data->last_tap_ms = 0;
-                    } else {
-                        data->last_tap_ms = tap_now;
-                    }
-#endif
-                }
-            }
-#endif
-#endif
         LOG_DBG("direct%d: s=0x%02X x/y=%d,%d touch=%d pending=%d", slot, raw[0], x, y, touching,
                 slots[slot].pending);
     }
@@ -569,10 +283,6 @@ static void mxt_emit_click(const struct device *dev) {
     /* ZMK's input_listener only builds/sends an HID mouse report when
      * evt->sync is true. Both press and release MUST be synced separately,
      * otherwise button_set and button_clear cancel in the same report. */
-    /* Never use K_FOREVER here: input_report_key runs on the system
-     * workqueue, so a stalled split-BLE consumer would deadlock mxt_work_cb
-     * and freeze cursor motion permanently. sync=true is what makes ZMK's
-     * input_listener emit the HID report; timeout only controls queue wait. */
     input_report_key(dev, INPUT_BTN_TOUCH, true, true, K_NO_WAIT);
     k_sleep(K_MSEC(21));
     input_report_key(dev, INPUT_BTN_TOUCH, false, true, K_NO_WAIT);
@@ -583,23 +293,10 @@ static void mxt_work_cb(struct k_work *work) {
     struct mxt_data *data = CONTAINER_OF(work, struct mxt_data, work);
     const struct mxt_config *config = data->dev->config;
 
-#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_EDGE_DIAG) || \
-    defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_MSG_DIAG) || \
-    defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_T24_PROBE)
-    (void)config;
-#endif
-
 #if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_MEM_SCAN)
     mxt_mem_scan_run(data->dev);
 #endif
     bool activity = mxt_report_data(data->dev);
-#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_CLICK_SELFTEST)
-    if (!data->selftest_done && k_uptime_get() >= 5000) {
-        data->selftest_done = true;
-        input_report_rel(data->dev, INPUT_REL_X, 60, true, K_NO_WAIT);
-        mxt_emit_click(data->dev);
-    }
-#endif
 #if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
     /* T100 message X delta -> cursor X; direct-block X delta -> cursor Y.
      * A horizontal finger stroke therefore reveals which source has real
@@ -620,46 +317,16 @@ static void mxt_work_cb(struct k_work *work) {
     }
 #endif
 
-#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_T24_PROBE)
-    if (data->t24_probe_ready) {
-        k_work_reschedule(&data->poll_work, K_MSEC(30));
+    /* Fallback: if CHG is still physically low after reading messages, poll at 50 Hz
+     * until it releases so a stuck message cannot freeze touch reporting. */
+    if (gpio_pin_get_raw(config->chg.port, config->chg.pin) == 0) {
+        k_work_reschedule(&data->poll_work, K_MSEC(20));
     }
-#elif defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_EDGE_DIAG) || \
-      defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_MSG_DIAG)
-    k_work_reschedule(&data->poll_work, K_MSEC(20));
-#else
-    /* Keep polling at 50 Hz while a contact is down or a first tap is still
-     * eligible for a double-tap: lift-off may not re-assert CHG, so without
-     * this the contact edge would stay latched and the second tap is lost. */
-    bool need_tap_poll = false;
-    for (int slot = 0; slot < 2; slot++) {
-        if (data->contact_down[slot]) {
-            need_tap_poll = true;
-        }
-#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_ANY_CONTACT_CLICK)
-        if (data->touch[slot].touching) {
-            need_tap_poll = true;
-        }
-#endif
-    }
-    int64_t poll_now = k_uptime_get();
-    if (data->last_tap_ms > 0 && poll_now - data->last_tap_ms <= 380) {
-        need_tap_poll = true;
-    }
-    if (gpio_pin_get_raw(config->chg.port, config->chg.pin) == 0 || need_tap_poll) {
-        k_work_reschedule(&data->poll_work, K_MSEC(10));
-    }
-#endif
 }
 
 static void mxt_poll_cb(struct k_work *work) {
     struct k_work_delayable *d = CONTAINER_OF(work, struct k_work_delayable, work);
     struct mxt_data *data = CONTAINER_OF(d, struct mxt_data, poll_work);
-#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_T24_PROBE)
-    if (data->t24_probe_ready) {
-        mxt_t24_probe_tick(data->dev);
-    }
-#endif
     mxt_work_cb(&data->work);
 }
 
@@ -690,9 +357,6 @@ static int mxt_load_object_table(const struct device *dev, struct mxt_informatio
     data->mem_scan_end = 0;
 #endif
 
-#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_T24_PROBE)
-    data->num_objects = info->num_objects;
-#endif
     uint8_t report_id = 1;
     uint16_t object_addr =
         sizeof(struct mxt_information_block); // Object table starts after the info block
@@ -749,26 +413,7 @@ static int mxt_load_object_table(const struct device *dev, struct mxt_informatio
         case 100:
             data->t100_multiple_touch_touchscreen_address = addr;
             data->t100_first_report_id = report_id;
-            data->t100_report_ids = report_ids;
             break;
-        case 24:
-            data->t24_address = addr;
-            data->t24_size = size;
-            data->t24_report_id = report_id;
-            data->t24_report_ids = report_ids;
-            break;
-        case 93:
-            data->t93_address = addr;
-            data->t93_size = size;
-            data->t93_report_id = report_id;
-            data->t93_report_ids = report_ids;
-            break;
-#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_T24_PROBE)
-        case 15:
-            data->t15_address = addr;
-            data->t15_report_ids = report_ids;
-            break;
-#endif
         }
 
         object_addr += sizeof(obj_table);
@@ -874,18 +519,6 @@ static int mxt_load_config(const struct device *dev,
         t100_conf.tchthr = config->touch_threshold;
         t100_conf.tchhyst = config->touch_hysteresis;
 
-#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_LIGHT_TAP)
-        /* A quick light tap only raises the signal for a few frames. The
-         * PS5 factory integrator demands many consecutive frames above
-         * threshold, so the tap is rejected inside the chip before any T5
-         * message or direct-block status changes. One-frame confirmation
-         * and zero movement hysteresis let light taps become real contacts. */
-        t100_conf.tchdidown = 1;
-        t100_conf.tchdiup = 1;
-        t100_conf.movhysti = 0;
-        t100_conf.movhystn = 0;
-#endif
-
         uint8_t cfg1 = 0;
         cfg1 |= config->swap_xy ? MXT_T100_CFG_SWITCHXY : 0;
         cfg1 |= config->invert_x ? MXT_T100_CFG_INVERTX : 0;
@@ -905,37 +538,6 @@ static int mxt_load_config(const struct device *dev,
         LOG_DBG("T100 wrote  : ctrl=0x%02X numtch=%d gain=%d tchthr=%d tchhyst=%d", t100_veri.ctrl,
                 t100_veri.numtch, t100_veri.gain, t100_veri.tchthr, t100_veri.tchhyst);
     }
-
-#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_T24_CLICK)
-    /* Turn on the chip's own gesture engines without replacing the factory
-     * tuning: only set CTRL ENABLE|RPTEN (bit0|bit1) so T24/T93 start
-     * emitting TAP / DOUBLE_TAP messages on T5. */
-    if (data->t24_address && data->t24_size >= 6) {
-        uint8_t t24_cfg[32];
-        uint8_t len = data->t24_size <= sizeof(t24_cfg) ? data->t24_size : sizeof(t24_cfg);
-        ret = mxt_seq_read(dev, data->t24_address, t24_cfg, len);
-        if (ret == 0) {
-            LOG_DBG("T24 factory: ctrl=0x%02X tap_timeout=%d", t24_cfg[0], t24_cfg[5]);
-            t24_cfg[0] |= 0x03;
-            ret = mxt_seq_write(dev, data->t24_address, t24_cfg, len);
-            if (ret < 0) {
-                LOG_ERR("Failed to enable T24: %d", ret);
-            }
-        }
-    }
-    if (data->t93_address) {
-        uint8_t t93_ctrl = 0;
-        ret = mxt_seq_read(dev, data->t93_address, &t93_ctrl, 1);
-        if (ret == 0) {
-            LOG_DBG("T93 factory: ctrl=0x%02X", t93_ctrl);
-            t93_ctrl |= 0x03;
-            ret = mxt_seq_write(dev, data->t93_address, &t93_ctrl, 1);
-            if (ret < 0) {
-                LOG_ERR("Failed to enable T93: %d", ret);
-            }
-        }
-    }
-#endif
 
     return 0;
 }
@@ -970,9 +572,6 @@ static int mxt_init(const struct device *dev) {
     int ret;
 
     data->dev = dev;
-#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_EDGE_DIAG)
-    data->diag_last_cat = -1;
-#endif
 
     if (!i2c_is_ready_dt(&config->bus)) {
         LOG_ERR("i2c bus isn't ready!");
@@ -1079,21 +678,6 @@ static int mxt_init(const struct device *dev) {
 
     // Load any existing messages to clear them, ensure our edge interrupt will fire
     mxt_report_data(dev);
-
-#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_T24_PROBE)
-    /* Give the split BLE link time to come up, then repeat the object-table
-     * banner three times so a late connection still captures a full round. */
-    data->t24_probe_ready = true;
-    data->probe_phase = 0;
-    data->probe_next_ms = k_uptime_get() + MXT_PROBE_START_DELAY_MS;
-    k_work_reschedule(&data->poll_work, K_MSEC(30));
-#endif
-
-#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_CLICK_SELFTEST)
-    /* Schedule one work run after 5 s so the automatic click fires even
-     * when nobody touches the pad and CHG never asserts. */
-    k_work_reschedule(&data->poll_work, K_SECONDS(5));
-#endif
 
     return 0;
 }
