@@ -27,31 +27,6 @@ struct mxt_data {
     uint16_t t8_acquisitionconfig_address;
     uint16_t t100_multiple_touch_touchscreen_address;
     uint16_t t100_first_report_id;
-    uint8_t t100_report_ids;
-
-    /* On-chip gesture processors (T24 one-touch gesture / T93 touch sequence). */
-    uint16_t t24_address;
-    uint16_t t93_address;
-    uint8_t t24_size;
-    uint8_t t24_report_id;
-    uint8_t t24_report_ids;
-    uint8_t t93_size;
-    uint8_t t93_report_id;
-    uint8_t t93_report_ids;
-
-#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_T24_PROBE)
-    /* Read-only T24/T93/T15 object-table probe. */
-    uint16_t t15_address;
-    uint8_t t15_report_ids;
-    uint8_t num_objects;
-    bool t24_probe_ready;
-    bool prev_t100_detect;
-    /* Banner state machine: repeat until the BLE split link is up. */
-    uint8_t probe_phase; /* 0=wait, 1=banner, 2=gap, 3=live */
-    uint8_t probe_round;
-    uint8_t probe_idx;
-    int64_t probe_next_ms;
-#endif
 
 #if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
     /* XY-source probe: T100 message X deltas -> REL_X, direct-block X deltas
@@ -79,13 +54,6 @@ struct mxt_data {
     int64_t contact_start_ms[2];
     int64_t last_tap_ms;
     int64_t last_click_ms;
-#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_CLICK_SELFTEST)
-    bool selftest_done;
-#endif
-
-#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_EDGE_DIAG)
-    int8_t diag_last_cat;
-#endif
 
 #if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_MEM_SCAN)
     /* Full address range to snapshot, derived from the object table. */
