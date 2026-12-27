@@ -79,6 +79,9 @@ struct mxt_data {
     int64_t contact_start_ms[2];
     int64_t last_tap_ms;
     int64_t last_click_ms;
+#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_CLICK_SELFTEST)
+    bool selftest_done;
+#endif
 
 #if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_EDGE_DIAG)
     int8_t diag_last_cat;

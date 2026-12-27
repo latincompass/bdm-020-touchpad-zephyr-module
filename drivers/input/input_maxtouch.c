@@ -503,6 +503,15 @@ static bool mxt_report_data(const struct device *dev) {
                                                          : data->contact_y0[slot] - y;
                 bool is_tap = (dx + dy <= 32) && (tap_now - data->contact_start_ms[slot] <= 350);
                 if (is_tap) {
+#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_SINGLE_TAP_CLICK)
+                    /* One confirmed short light tap = one click. The chip
+                     * already rejected hover/noise via T100 detection, and
+                     * the 220 ms cooldown prevents contact bounce double
+                     * clicks. */
+                    if (tap_now - data->last_click_ms >= 220) {
+                        emit_click = true;
+                    }
+#else
                     int64_t gap = data->last_tap_ms > 0 ? tap_now - data->last_tap_ms : -1;
                     if (gap >= 60 && gap <= 350 && tap_now - data->last_click_ms >= 220) {
                         emit_click = true;
@@ -510,6 +519,7 @@ static bool mxt_report_data(const struct device *dev) {
                     } else {
                         data->last_tap_ms = tap_now;
                     }
+#endif
                 }
             }
 #endif
@@ -568,6 +578,13 @@ static void mxt_work_cb(struct k_work *work) {
     mxt_mem_scan_run(data->dev);
 #endif
     bool activity = mxt_report_data(data->dev);
+#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_CLICK_SELFTEST)
+    if (!data->selftest_done && k_uptime_get() >= 5000) {
+        data->selftest_done = true;
+        input_report_rel(data->dev, INPUT_REL_X, 60, true, K_NO_WAIT);
+        mxt_emit_click(data->dev);
+    }
+#endif
 #if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
     /* T100 message X delta -> cursor X; direct-block X delta -> cursor Y.
      * A horizontal finger stroke therefore reveals which source has real
@@ -1050,6 +1067,12 @@ static int mxt_init(const struct device *dev) {
     data->probe_phase = 0;
     data->probe_next_ms = k_uptime_get() + MXT_PROBE_START_DELAY_MS;
     k_work_reschedule(&data->poll_work, K_MSEC(30));
+#endif
+
+#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_CLICK_SELFTEST)
+    /* Schedule one work run after 5 s so the automatic click fires even
+     * when nobody touches the pad and CHG never asserts. */
+    k_work_reschedule(&data->poll_work, K_SECONDS(5));
 #endif
 
     return 0;

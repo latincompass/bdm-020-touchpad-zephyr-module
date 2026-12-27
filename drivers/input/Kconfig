@@ -86,3 +86,20 @@ config INPUT_MICROCHIP_MAXTOUCH_LIGHT_TAP
       chip, so no host-side gesture logic can ever see it. Set the integrator
       to a single frame and remove movement hysteresis to let light taps
       through.
+
+config INPUT_MICROCHIP_MAXTOUCH_SINGLE_TAP_CLICK
+    bool "Emit one HID click per short light tap instead of requiring a double tap"
+    depends on INPUT_MICROCHIP_MAXTOUCH
+    help
+      Once a light tap actually reaches the host, mapping one short tap to
+      one click is far more reliable than trying to time a double tap with
+      a weak capacitive signal. Guarded by net drift and duration checks.
+
+config INPUT_MICROCHIP_MAXTOUCH_CLICK_SELFTEST
+    bool "Emit one automatic click 5 seconds after boot to verify the HID path"
+    depends on INPUT_MICROCHIP_MAXTOUCH
+    help
+      Diagnostic only. Five seconds after power-up, moves the cursor one
+      small step right and emits exactly one HID click without any finger
+      contact. This separates a broken click/split chain from a touch
+      signal that never reaches the MCU.
