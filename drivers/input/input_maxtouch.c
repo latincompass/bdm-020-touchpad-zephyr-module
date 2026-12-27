@@ -101,15 +101,16 @@ static void mxt_mem_scan_run(const struct device *dev) {
  *   "下,右,左,右,左" = 0b1010 = 0x0A.
  */
 #define MXT_PROBE_STEP 30
-#define MXT_PROBE_GAP_MS 150
+#define MXT_PROBE_GAP_MS 200
 #define MXT_PROBE_START_DELAY_MS 5000
 #define MXT_PROBE_ROUND_GAP_MS 2000
 #define MXT_PROBE_ROUNDS 3
-#define MXT_PROBE_FIELDS 10
+#define MXT_PROBE_FIELDS 8
+#define MXT_PROBE_FIELD_STEPS 2
 #define MXT_PROBE_HEADER_STEPS 4
 #define MXT_PROBE_END_STEPS 3
 #define MXT_PROBE_TOTAL_STEPS \
-    (MXT_PROBE_HEADER_STEPS + MXT_PROBE_FIELDS * 5 + MXT_PROBE_END_STEPS)
+    (MXT_PROBE_HEADER_STEPS + MXT_PROBE_FIELDS * MXT_PROBE_FIELD_STEPS + MXT_PROBE_END_STEPS)
 
 static void mxt_probe_step_now(const struct device *dev, int16_t dx, int16_t dy) {
     if (dx != 0) {
@@ -135,33 +136,29 @@ static uint8_t mxt_probe_cfg_byte(const struct device *dev, uint16_t addr, uint8
     return val;
 }
 
-static uint8_t mxt_probe_field(const struct device *dev, uint8_t idx) {
+static bool mxt_probe_bool(const struct device *dev, uint8_t idx) {
     const struct mxt_data *data = dev->data;
+    uint8_t t24_ctrl = mxt_probe_cfg_byte(dev, data->t24_address, 0);
+    uint8_t t93_ctrl = mxt_probe_cfg_byte(dev, data->t93_address, 0);
     switch (idx) {
     case 0:
-        return data->num_objects;
-    /* 24 = T24 one-touch gesture processor */
+        return data->t24_size > 0; /* T24 object present */
     case 1:
-        return 24;
+        return data->t24_report_ids > 0; /* T24 reports to T5 */
     case 2:
-        return data->t24_size;
+        return (t24_ctrl & 0x01) != 0; /* T24 CTRL bit0 = ENABLE */
     case 3:
-        return data->t24_report_ids;
+        return (t24_ctrl & 0x02) != 0; /* T24 CTRL bit1 = RPTEN */
     case 4:
-        return mxt_probe_cfg_byte(dev, data->t24_address, 0); /* CTRL */
+        return (t24_ctrl & 0x80) != 0; /* T24 CTRL bit7 = SWAPXY / cfg flag */
     case 5:
-        return mxt_probe_cfg_byte(dev, data->t24_address, 1);
+        return data->t93_size > 0; /* T93 object present */
     case 6:
-        return mxt_probe_cfg_byte(dev, data->t24_address, 5); /* tap timeout */
-    /* 93 = T93 touch sequence processor (double tap) */
+        return (t93_ctrl & 0x01) != 0; /* T93 CTRL bit0 = ENABLE */
     case 7:
-        return data->t93_size;
-    case 8:
-        return mxt_probe_cfg_byte(dev, data->t93_address, 0); /* CTRL */
-    case 9:
-        return data->t5_msg_size;
+        return data->t5_msg_size >= 7; /* T5 stride 7 (with CRC) vs 6 */
     default:
-        return 0xEE;
+        return false;
     }
 }
 
@@ -195,16 +192,16 @@ static void mxt_t24_probe_tick(const struct device *dev) {
     uint8_t idx = data->probe_idx++;
     if (idx < MXT_PROBE_HEADER_STEPS) {
         mxt_probe_step_now(dev, 0, -MXT_PROBE_STEP);
-    } else if (idx < MXT_PROBE_HEADER_STEPS + MXT_PROBE_FIELDS * 5) {
+    } else if (idx < MXT_PROBE_HEADER_STEPS + MXT_PROBE_FIELDS * MXT_PROBE_FIELD_STEPS) {
         uint8_t pos = idx - MXT_PROBE_HEADER_STEPS;
-        uint8_t field = pos / 5;
-        uint8_t sub = pos % 5;
+        uint8_t field = pos / MXT_PROBE_FIELD_STEPS;
+        uint8_t sub = pos % MXT_PROBE_FIELD_STEPS;
         if (sub == 0) {
             mxt_probe_step_now(dev, 0, MXT_PROBE_STEP);
         } else {
-            uint8_t value = mxt_probe_field(dev, field);
-            int bit = 4 - sub;
-            mxt_probe_step_now(dev, ((value >> bit) & 1) ? MXT_PROBE_STEP : -MXT_PROBE_STEP, 0);
+            mxt_probe_step_now(dev, mxt_probe_bool(dev, field) ? MXT_PROBE_STEP
+                                                              : -MXT_PROBE_STEP,
+                               0);
         }
     } else if (idx < MXT_PROBE_TOTAL_STEPS) {
         mxt_probe_step_now(dev, 0, MXT_PROBE_STEP);
