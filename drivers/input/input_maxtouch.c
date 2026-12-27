@@ -223,8 +223,12 @@ static bool mxt_report_data(const struct device *dev) {
             uint16_t step = sx + sy;
             bool had_prev = data->direct_has_last[slot];
 
+            /* A tap candidate must start from stillness. Segments opened in
+             * the middle of continuous motion (including the decelerating end
+             * of a stroke) are never eligible to become a tap. */
             if (!data->contact_down[slot]) {
                 data->contact_down[slot] = true;
+                data->contact_tap_eligible[slot] = (now - data->last_coord_ms > 100);
                 data->contact_x0[slot] = x;
                 data->contact_y0[slot] = y;
                 data->contact_travel[slot] = 0;
@@ -233,21 +237,19 @@ static bool mxt_report_data(const struct device *dev) {
                 data->contact_travel[slot] = MIN(data->contact_travel[slot] + step, 1000);
             }
 
-            /* A stroke can be chopped into many short low-travel segments by
-             * lift/silence, so per-segment drift alone cannot separate a
-             * stroke from a double tap. Track total travel across the whole
-             * continuous motion window, and only release the gate after a real
-             * still interval (>100 ms). Re-contact frames (no previous
+            /* Track total travel across the whole continuous motion window.
+             * The click gate expires only by its own full cooldown — never
+             * early on a brief still interval, which caused a spurious click
+             * at the tail of a stroke. Re-contact frames (no previous
              * baseline) are excluded so coordinate resets do not count. */
             if (now - data->last_coord_ms > 100) {
                 data->recent_travel = 0;
-                data->stroke_block_until_ms = 0;
             }
             if (had_prev) {
                 data->recent_travel = MIN(data->recent_travel + step, 1000);
                 data->last_coord_ms = now;
                 if (data->recent_travel >= 60) {
-                    data->stroke_block_until_ms = now + 300;
+                    data->stroke_block_until_ms = now + 400;
                     data->last_tap_ms = 0;
                 }
             }
@@ -260,13 +262,15 @@ static bool mxt_report_data(const struct device *dev) {
                                                      : data->contact_x0[slot] - x;
             int32_t dy = y > data->contact_y0[slot] ? y - data->contact_y0[slot]
                                                      : data->contact_y0[slot] - y;
-            bool is_tap = (dx + dy <= 32) &&
+            bool is_tap = data->contact_tap_eligible[slot] &&
+                          (dx + dy <= 32) &&
                           (data->contact_travel[slot] <= 48) &&
                           (now - data->contact_start_ms[slot] <= 350);
             if (!is_tap) {
-                /* Real stroke: block clicks briefly and drop any pending first
-                 * tap so stroke fragments can never pair into a double tap. */
-                data->stroke_block_until_ms = now + 200;
+                /* Real stroke: block clicks through its trailing jitter and
+                 * drop any pending first tap so stroke fragments can never
+                 * pair into a double tap. */
+                data->stroke_block_until_ms = now + 400;
                 data->last_tap_ms = 0;
             } else if (now < data->stroke_block_until_ms ||
                        now - data->last_click_ms < 220) {
