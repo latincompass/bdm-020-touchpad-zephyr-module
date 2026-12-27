@@ -57,3 +57,13 @@ config INPUT_MICROCHIP_MAXTOUCH_MSG_DIAG
       all other report IDs (e.g. T15 key array / physical click button)
       -> horizontal step (+X/-X by DETECT bit). Reveals which message
       channel carries the mechanical touchpad button without SWD/RTT.
+
+config INPUT_MICROCHIP_MAXTOUCH_T24_PROBE
+    bool "Encode T24/T93 object table and T5 gesture events as cursor steps"
+    depends on INPUT_MICROCHIP_MAXTOUCH
+    help
+      Diagnostic only. Read-only probe of the mXT144U on-chip gesture
+      processors. At init emits a 4-bit-per-byte cursor encoding of the
+      object table and T24/T93 configuration bytes, then continuously polls
+      T5 and maps T24 gesture events (TAP / DOUBLE_TAP / etc.) and T100
+      DETECT messages to cursor direction steps. Never writes any object.

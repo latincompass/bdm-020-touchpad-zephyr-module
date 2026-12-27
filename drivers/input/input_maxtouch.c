@@ -89,6 +89,82 @@ static void mxt_mem_scan_run(const struct device *dev) {
  * ABS_Z gives consumers per-finger lift state; BTN_TOUCH remains the
  * aggregate transition strobe.
  */
+#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_T24_PROBE)
+/* Read-only T24/T93 probe encoding (no SWD/RTT required):
+ *   DOWN  (REL_Y +30) = byte/field separator (user sees cursor go down)
+ *   RIGHT (REL_X +30) = bit 1
+ *   LEFT  (REL_X -30) = bit 0
+ * Bits are emitted MSB (b3) first, so each byte is 5 cursor steps:
+ *   "下,右,左,右,左" = 0b1010 = 0x0A.
+ */
+#define MXT_PROBE_STEP 30
+#define MXT_PROBE_GAP_MS 50
+
+static void mxt_probe_step(const struct device *dev, int16_t dx, int16_t dy) {
+    if (dx != 0) {
+        input_report_rel(dev, INPUT_REL_X, dx, dy == 0, K_NO_WAIT);
+    }
+    if (dy != 0) {
+        input_report_rel(dev, INPUT_REL_Y, dy, true, K_NO_WAIT);
+    }
+    k_msleep(MXT_PROBE_GAP_MS);
+}
+
+static void mxt_probe_byte(const struct device *dev, uint8_t value) {
+    mxt_probe_step(dev, 0, MXT_PROBE_STEP);
+    for (int bit = 3; bit >= 0; bit--) {
+        mxt_probe_step(dev, ((value >> bit) & 1) ? MXT_PROBE_STEP : -MXT_PROBE_STEP, 0);
+    }
+}
+
+static void mxt_probe_cfg_byte(const struct device *dev, uint16_t addr, uint8_t offset) {
+    uint8_t val = 0xFF;
+    if (addr != 0 && mxt_seq_read(dev, addr + offset, &val, 1) != 0) {
+        val = 0xFF;
+    }
+    mxt_probe_byte(dev, val);
+}
+
+static void mxt_t24_probe_banner(const struct device *dev) {
+    struct mxt_data *data = dev->data;
+
+    /* Two DOWN steps start the banner. */
+    mxt_probe_step(dev, 0, MXT_PROBE_STEP);
+    mxt_probe_step(dev, 0, MXT_PROBE_STEP);
+
+    mxt_probe_byte(dev, data->num_objects);
+
+    /* 24 = T24 one-touch gesture processor */
+    mxt_probe_byte(dev, 24);
+    mxt_probe_byte(dev, data->t24_size);
+    mxt_probe_byte(dev, data->t24_report_ids);
+    mxt_probe_cfg_byte(dev, data->t24_address, 0); /* CTRL */
+    mxt_probe_cfg_byte(dev, data->t24_address, 1);
+    mxt_probe_cfg_byte(dev, data->t24_address, 2);
+    mxt_probe_cfg_byte(dev, data->t24_address, 5); /* tap timeout */
+
+    /* 93 = T93 touch sequence processor (double tap) */
+    mxt_probe_byte(dev, 93);
+    mxt_probe_byte(dev, data->t93_size);
+    mxt_probe_byte(dev, data->t93_report_ids);
+    mxt_probe_cfg_byte(dev, data->t93_address, 0); /* CTRL */
+
+    /* 15 = T15 key array */
+    mxt_probe_byte(dev, 15);
+    mxt_probe_byte(dev, data->t15_report_ids);
+    mxt_probe_cfg_byte(dev, data->t15_address, 0); /* CTRL */
+
+    /* 100 = T100 multi-touch screen */
+    mxt_probe_byte(dev, 100);
+    mxt_probe_byte(dev, data->t100_report_ids);
+
+    /* Three DOWN steps end the banner. */
+    mxt_probe_step(dev, 0, MXT_PROBE_STEP);
+    mxt_probe_step(dev, 0, MXT_PROBE_STEP);
+    mxt_probe_step(dev, 0, MXT_PROBE_STEP);
+}
+#endif
+
 #if !defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
 static void mxt_emit_click(const struct device *dev);
 #endif
@@ -97,6 +173,65 @@ static bool mxt_report_data(const struct device *dev) {
     struct mxt_data *data = dev->data;
     struct mxt_touch *slots = data->touch;
     bool activity = false;
+
+#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_T24_PROBE)
+    if (!data->t24_probe_ready) {
+        /* Init-time drain: consume pending messages without emitting steps. */
+        return false;
+    }
+    if (data->t44_message_count_address && data->t5_message_processor_address) {
+        uint8_t count = 0;
+        if (mxt_seq_read(dev, data->t44_message_count_address, &count, 1) == 0 &&
+            count > 0 && count < MXT_RPTID_NOMSG) {
+            uint8_t msg[16];
+            uint8_t stride = data->t5_msg_size ? data->t5_msg_size : 6U;
+            if (stride > sizeof(msg)) {
+                stride = sizeof(msg);
+            }
+            for (int i = 0; i < count; i++) {
+                if (mxt_seq_read(dev, data->t5_message_processor_address, msg, stride) != 0 ||
+                    msg[0] == MXT_RPTID_NOMSG) {
+                    break;
+                }
+                uint8_t rid = msg[0];
+                bool is_t24 = data->t24_report_ids > 0 &&
+                              rid >= data->t24_report_id &&
+                              rid < (int)data->t24_report_id + data->t24_report_ids;
+                bool is_t93 = data->t93_report_ids > 0 &&
+                              rid >= data->t93_report_id &&
+                              rid < (int)data->t93_report_id + data->t93_report_ids;
+                bool is_t100 = data->t100_report_ids > 0 &&
+                               rid >= data->t100_first_report_id &&
+                               rid < (int)data->t100_first_report_id + data->t100_report_ids;
+                if (is_t24) {
+                    uint8_t ev = msg[1];
+                    if (ev == 0x03) {
+                        /* T24 TAP -> RIGHT */
+                        mxt_probe_step(dev, MXT_PROBE_STEP, 0);
+                    } else if (ev == 0x04) {
+                        /* T24 DOUBLE_TAP -> LEFT */
+                        mxt_probe_step(dev, -MXT_PROBE_STEP, 0);
+                    } else {
+                        /* Any other T24 event -> DOWN + 4-bit event code */
+                        mxt_probe_byte(dev, ev);
+                    }
+                } else if (is_t93) {
+                    mxt_probe_byte(dev, msg[1]);
+                } else if (is_t100) {
+                    bool det = (msg[1] & MXT_T100_DETECT) != 0;
+                    if (det && !data->prev_t100_detect) {
+                        /* T100 DETECT rising edge -> UP */
+                        mxt_probe_step(dev, 0, -MXT_PROBE_STEP);
+                    }
+                    data->prev_t100_detect = det;
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+    return false;
+#endif
 
     if (data->t44_message_count_address && data->t5_message_processor_address) {
         uint8_t msg_count = 0;
@@ -346,7 +481,8 @@ static void mxt_work_cb(struct k_work *work) {
     const struct mxt_config *config = data->dev->config;
 
 #if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_EDGE_DIAG) || \
-    defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_MSG_DIAG)
+    defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_MSG_DIAG) || \
+    defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_T24_PROBE)
     (void)config;
 #endif
 
@@ -374,8 +510,12 @@ static void mxt_work_cb(struct k_work *work) {
     }
 #endif
 
-#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_EDGE_DIAG) || \
-    defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_MSG_DIAG)
+#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_T24_PROBE)
+    if (data->t24_probe_ready) {
+        k_work_reschedule(&data->poll_work, K_MSEC(10));
+    }
+#elif defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_EDGE_DIAG) || \
+      defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_MSG_DIAG)
     k_work_reschedule(&data->poll_work, K_MSEC(20));
 #else
     /* Keep polling at 50 Hz while a contact is down or a first tap is still
@@ -400,6 +540,12 @@ static void mxt_work_cb(struct k_work *work) {
 static void mxt_poll_cb(struct k_work *work) {
     struct k_work_delayable *d = CONTAINER_OF(work, struct k_work_delayable, work);
     struct mxt_data *data = CONTAINER_OF(d, struct mxt_data, poll_work);
+#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_T24_PROBE)
+    if (!data->t24_probe_ready) {
+        mxt_t24_probe_banner(data->dev);
+        data->t24_probe_ready = true;
+    }
+#endif
     mxt_work_cb(&data->work);
 }
 
@@ -430,6 +576,9 @@ static int mxt_load_object_table(const struct device *dev, struct mxt_informatio
     data->mem_scan_end = 0;
 #endif
 
+#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_T24_PROBE)
+    data->num_objects = info->num_objects;
+#endif
     uint8_t report_id = 1;
     uint16_t object_addr =
         sizeof(struct mxt_information_block); // Object table starts after the info block
@@ -486,7 +635,26 @@ static int mxt_load_object_table(const struct device *dev, struct mxt_informatio
         case 100:
             data->t100_multiple_touch_touchscreen_address = addr;
             data->t100_first_report_id = report_id;
+            data->t100_report_ids = report_ids;
             break;
+#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_T24_PROBE)
+        case 24:
+            data->t24_address = addr;
+            data->t24_size = size;
+            data->t24_report_id = report_id;
+            data->t24_report_ids = report_ids;
+            break;
+        case 93:
+            data->t93_address = addr;
+            data->t93_size = size;
+            data->t93_report_id = report_id;
+            data->t93_report_ids = report_ids;
+            break;
+        case 15:
+            data->t15_address = addr;
+            data->t15_report_ids = report_ids;
+            break;
+#endif
         }
 
         object_addr += sizeof(obj_table);
@@ -754,6 +922,12 @@ static int mxt_init(const struct device *dev) {
 
     // Load any existing messages to clear them, ensure our edge interrupt will fire
     mxt_report_data(dev);
+
+#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_T24_PROBE)
+    /* Give the split BLE link time to come up before streaming the object
+     * table banner; otherwise the first cursor steps can be lost. */
+    k_work_reschedule(&data->poll_work, K_SECONDS(3));
+#endif
 
     return 0;
 }
