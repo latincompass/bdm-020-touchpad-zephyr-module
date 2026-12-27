@@ -546,6 +546,13 @@ static int mxt_load_config(const struct device *dev,
         cfg1 |= config->invert_y ? MXT_T100_CFG_INVERTY : 0;
         t100_conf.cfg1 = cfg1; // handle rotation, and axis inversion in hardware here
 
+#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_LIGHT_TAP)
+        /* Only lower the detection integrator to a single frame. gain,
+         * tchthr, tchhyst and movement hysteresis stay at factory values. */
+        t100_conf.tchdidown = 1;
+        t100_conf.tchdiup = 1;
+#endif
+
         ret = mxt_seq_write(dev, data->t100_multiple_touch_touchscreen_address, &t100_conf,
                             sizeof(t100_conf));
         if (ret < 0) {
