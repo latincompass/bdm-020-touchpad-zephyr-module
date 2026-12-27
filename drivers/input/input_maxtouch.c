@@ -168,6 +168,32 @@ static bool mxt_report_data(const struct device *dev) {
         }
         uint16_t y = raw[1] | (raw[2] << 8);
         uint16_t x = raw[3] | (raw[4] << 8);
+#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_EDGE_DIAG)
+        (void)x;
+        (void)y;
+        if (slot == 0) {
+            uint8_t st = raw[0];
+            int8_t cat = (st & 0x80) ? ((st & 0x7F) ? 3 : 1) : ((st & 0x7F) ? 2 : 0);
+            if (data->diag_last_cat >= 0 && cat != data->diag_last_cat) {
+                int16_t dx = 0;
+                int16_t dy = 0;
+                switch (cat) {
+                case 0: dx = 30; break;  /* 0x00          -> right */
+                case 1: dx = -30; break; /* 0x80          -> left  */
+                case 2: dy = 30; break;  /* 0x01..0x7F    -> up    */
+                case 3: dy = -30; break; /* 0x81..0xFF    -> down  */
+                }
+                if (dx != 0) {
+                    input_report_rel(dev, INPUT_REL_X, dx, dy == 0, K_NO_WAIT);
+                }
+                if (dy != 0) {
+                    input_report_rel(dev, INPUT_REL_Y, dy, true, K_NO_WAIT);
+                }
+            }
+            data->diag_last_cat = cat;
+        }
+        continue;
+#endif
 #if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
         if (data->probe_direct_seen[slot]) {
             data->probe_direct_dx += (int16_t)y - (int16_t)data->probe_direct_x[slot];
@@ -301,6 +327,10 @@ static void mxt_work_cb(struct k_work *work) {
     struct mxt_data *data = CONTAINER_OF(work, struct mxt_data, work);
     const struct mxt_config *config = data->dev->config;
 
+#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_EDGE_DIAG)
+    (void)config;
+#endif
+
 #if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_MEM_SCAN)
     mxt_mem_scan_run(data->dev);
 #endif
@@ -325,6 +355,9 @@ static void mxt_work_cb(struct k_work *work) {
     }
 #endif
 
+#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_EDGE_DIAG)
+    k_work_reschedule(&data->poll_work, K_MSEC(20));
+#else
     /* Keep polling at 50 Hz while a contact is down or a first tap is still
      * eligible for a double-tap: lift-off may not re-assert CHG, so without
      * this the contact edge would stay latched and the second tap is lost. */
@@ -341,6 +374,7 @@ static void mxt_work_cb(struct k_work *work) {
     if (gpio_pin_get_raw(config->chg.port, config->chg.pin) == 0 || need_tap_poll) {
         k_work_reschedule(&data->poll_work, K_MSEC(20));
     }
+#endif
 }
 
 static void mxt_poll_cb(struct k_work *work) {
@@ -591,6 +625,9 @@ static int mxt_init(const struct device *dev) {
     int ret;
 
     data->dev = dev;
+#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_EDGE_DIAG)
+    data->diag_last_cat = -1;
+#endif
 
     if (!i2c_is_ready_dt(&config->bus)) {
         LOG_ERR("i2c bus isn't ready!");

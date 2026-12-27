@@ -55,6 +55,10 @@ struct mxt_data {
     int64_t last_tap_ms;
     int64_t last_click_ms;
 
+#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_EDGE_DIAG)
+    int8_t diag_last_cat;
+#endif
+
 #if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_MEM_SCAN)
     /* Full address range to snapshot, derived from the object table. */
     uint16_t mem_scan_start;

@@ -34,3 +34,16 @@ config INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE
       any T5 message or direct-block status change produces a small REL_X pulse
       on the mxt144u input device, so an external split listener can prove
       whether the chip detects a finger at all without SWD/RTT logging.
+
+config INPUT_MICROCHIP_MAXTOUCH_EDGE_DIAG
+    bool "Encode raw[0] status-byte categories as cursor direction steps"
+    depends on INPUT_MICROCHIP_MAXTOUCH
+    help
+      Diagnostic only. Polls direct block 0x017E every 20 ms and emits one
+      30-count cursor step whenever the raw[0] category changes:
+        cat0 (0x00)          -> +X (right)
+        cat1 (0x80)          -> -X (left)
+        cat2 (0x01..0x7F)    -> +Y (up)
+        cat3 (0x81..0xFF)    -> -Y (down)
+      This reveals the true contact/lift byte sequence on a touch-and-lift
+      without SWD/RTT logging.
