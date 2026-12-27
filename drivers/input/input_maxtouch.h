@@ -52,6 +52,7 @@ struct mxt_data {
     uint16_t contact_x0[2];
     uint16_t contact_y0[2];
     int64_t contact_start_ms[2];
+    int64_t contact_last_ms[2];
     int64_t last_tap_ms;
     int64_t last_click_ms;
 
