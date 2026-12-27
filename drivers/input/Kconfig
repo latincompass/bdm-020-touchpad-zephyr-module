@@ -75,3 +75,14 @@ config INPUT_MICROCHIP_MAXTOUCH_T24_CLICK
       Enable the on-chip T24 one-touch gesture processor and T93 touch
       sequence logger (CTRL ENABLE|RPTEN), then map the hardware DOUBLE_TAP
       event on T5 to one HID click. Single TAP events are ignored.
+
+config INPUT_MICROCHIP_MAXTOUCH_LIGHT_TAP
+    bool "Lower T100 detection integrator so light taps register as contacts"
+    depends on INPUT_MICROCHIP_MAXTOUCH
+    help
+      The PS5 factory T100 detection integrator (tchdidown/tchdiup) requires
+      several consecutive frames above threshold before a contact is confirmed.
+      A short light tap never reaches that count and is discarded inside the
+      chip, so no host-side gesture logic can ever see it. Set the integrator
+      to a single frame and remove movement hysteresis to let light taps
+      through.

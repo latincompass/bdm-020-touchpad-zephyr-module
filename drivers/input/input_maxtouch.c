@@ -475,11 +475,10 @@ static bool mxt_report_data(const struct device *dev) {
                 activity = true;
             }
 
-#if !defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE) && \
-    !defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_T24_CLICK)
+#if !defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
             /* Software double-tap fallback from raw[0] contact/lift edges.
-             * Disabled when the chip's own T24/T93 gesture engine handles
-             * double-tap, so the two paths can never double-fire. */
+             * Coexists with the optional T24/T93 hardware path; both check
+             * last_click_ms so a single double-tap can never fire twice. */
             /* Double-tap from the hardware contact/lift bytes confirmed by
              * the EDGE_DIAG run: 0x01..0x7F (bit7=0, frame counter > 0) is a
              * finger contact, 0x81..0xFF (bit7=1) is lift-off. A short,
@@ -837,6 +836,18 @@ static int mxt_load_config(const struct device *dev,
         t100_conf.gain = config->gain;
         t100_conf.tchthr = config->touch_threshold;
         t100_conf.tchhyst = config->touch_hysteresis;
+
+#if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_LIGHT_TAP)
+        /* A quick light tap only raises the signal for a few frames. The
+         * PS5 factory integrator demands many consecutive frames above
+         * threshold, so the tap is rejected inside the chip before any T5
+         * message or direct-block status changes. One-frame confirmation
+         * and zero movement hysteresis let light taps become real contacts. */
+        t100_conf.tchdidown = 1;
+        t100_conf.tchdiup = 1;
+        t100_conf.movhysti = 0;
+        t100_conf.movhystn = 0;
+#endif
 
         uint8_t cfg1 = 0;
         cfg1 |= config->swap_xy ? MXT_T100_CFG_SWITCHXY : 0;
