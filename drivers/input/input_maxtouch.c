@@ -208,15 +208,14 @@ static bool mxt_report_data(const struct device *dev) {
         data->direct_last_y[slot] = y;
         data->direct_has_last[slot] = true;
 
-        /* Double-tap from live coordinate snapshots. On this BDM-020 module
-         * the low-7-bit frame counter can stay 0 during a short tap, so the
-         * raw[0] contact flag misses taps; coordinate changes are the proven
-         * activity signal. A touch segment opens on the first coordinate or
-         * frame-counter change and closes after 60 ms of coordinate silence
-         * or an explicit lift byte. Two short, low-net-drift segments
-         * 60..350 ms apart emit ONE click; a single tap or a continuous
-         * stroke never clicks. */
-        if (coord_changed || frame_active) {
+        /* Double-tap from live coordinate snapshots ONLY. The raw[0] low-7-bit
+         * frame counter can keep toggling while the finger is stationary, so
+         * letting it open or refresh a touch segment would keep the segment
+         * permanently open and block the second tap. A segment opens on the
+         * first coordinate change and closes after 30 ms of coordinate
+         * silence or an explicit lift byte; two short, low-net-drift segments
+         * 20..450 ms apart emit ONE click. Single taps and strokes never click. */
+        if (coord_changed) {
             if (!data->contact_down[slot]) {
                 data->contact_down[slot] = true;
                 data->contact_x0[slot] = x;
@@ -226,7 +225,7 @@ static bool mxt_report_data(const struct device *dev) {
             data->contact_last_ms[slot] = now;
         }
         if (data->contact_down[slot] &&
-            (lift || now - data->contact_last_ms[slot] >= 60)) {
+            (lift || now - data->contact_last_ms[slot] >= 30)) {
             data->contact_down[slot] = false;
             int32_t dx = x > data->contact_x0[slot] ? x - data->contact_x0[slot]
                                                      : data->contact_x0[slot] - x;
@@ -235,7 +234,7 @@ static bool mxt_report_data(const struct device *dev) {
             bool is_tap = (dx + dy <= 32) && (now - data->contact_start_ms[slot] <= 350);
             if (is_tap) {
                 int64_t gap = data->last_tap_ms > 0 ? now - data->last_tap_ms : -1;
-                if (gap >= 60 && gap <= 350 && now - data->last_click_ms >= 220) {
+                if (gap >= 20 && gap <= 450 && now - data->last_click_ms >= 220) {
                     emit_click = true;
                     data->last_tap_ms = 0;
                 } else {
