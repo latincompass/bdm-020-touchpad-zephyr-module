@@ -45,6 +45,7 @@ struct mxt_data {
     bool direct_has_last[2];
     int16_t rel_rem_x;
     int16_t rel_rem_y;
+    int64_t motion_mute_until_ms;
 
     /* Double-tap detection from hardware contact down/up (raw[0]).
      * Single taps never click; two valid taps within 250 ms emit one click. */
