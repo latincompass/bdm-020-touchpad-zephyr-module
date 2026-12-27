@@ -101,11 +101,11 @@ static void mxt_mem_scan_run(const struct device *dev) {
  *   "下,右,左,右,左" = 0b1010 = 0x0A.
  */
 #define MXT_PROBE_STEP 30
-#define MXT_PROBE_GAP_MS 60
+#define MXT_PROBE_GAP_MS 150
 #define MXT_PROBE_START_DELAY_MS 5000
 #define MXT_PROBE_ROUND_GAP_MS 2000
 #define MXT_PROBE_ROUNDS 3
-#define MXT_PROBE_FIELDS 18
+#define MXT_PROBE_FIELDS 10
 #define MXT_PROBE_HEADER_STEPS 4
 #define MXT_PROBE_END_STEPS 3
 #define MXT_PROBE_TOTAL_STEPS \
@@ -152,31 +152,13 @@ static uint8_t mxt_probe_field(const struct device *dev, uint8_t idx) {
     case 5:
         return mxt_probe_cfg_byte(dev, data->t24_address, 1);
     case 6:
-        return mxt_probe_cfg_byte(dev, data->t24_address, 2);
-    case 7:
         return mxt_probe_cfg_byte(dev, data->t24_address, 5); /* tap timeout */
     /* 93 = T93 touch sequence processor (double tap) */
-    case 8:
-        return 93;
-    case 9:
+    case 7:
         return data->t93_size;
-    case 10:
-        return data->t93_report_ids;
-    case 11:
+    case 8:
         return mxt_probe_cfg_byte(dev, data->t93_address, 0); /* CTRL */
-    /* 15 = T15 key array */
-    case 12:
-        return 15;
-    case 13:
-        return data->t15_report_ids;
-    case 14:
-        return mxt_probe_cfg_byte(dev, data->t15_address, 0); /* CTRL */
-    /* 100 = T100 multi-touch screen */
-    case 15:
-        return 100;
-    case 16:
-        return data->t100_report_ids;
-    case 17:
+    case 9:
         return data->t5_msg_size;
     default:
         return 0xEE;
