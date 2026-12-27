@@ -52,10 +52,14 @@ struct mxt_data {
     bool contact_down[2];
     uint16_t contact_x0[2];
     uint16_t contact_y0[2];
+    uint16_t contact_travel[2];
     int64_t contact_start_ms[2];
     int64_t contact_last_ms[2];
     int64_t last_tap_ms;
     int64_t last_click_ms;
+    int64_t stroke_block_until_ms;
+    uint16_t last_tap_x;
+    uint16_t last_tap_y;
 
 #if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_MEM_SCAN)
     /* Full address range to snapshot, derived from the object table. */
