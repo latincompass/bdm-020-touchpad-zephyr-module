@@ -44,6 +44,11 @@ struct mxt_data {
     uint8_t num_objects;
     bool t24_probe_ready;
     bool prev_t100_detect;
+    /* Banner state machine: repeat until the BLE split link is up. */
+    uint8_t probe_phase; /* 0=wait, 1=banner, 2=gap, 3=live */
+    uint8_t probe_round;
+    uint8_t probe_idx;
+    int64_t probe_next_ms;
 #endif
 
 #if defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
