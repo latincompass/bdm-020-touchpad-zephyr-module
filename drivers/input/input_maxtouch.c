@@ -101,11 +101,11 @@ static void mxt_mem_scan_run(const struct device *dev) {
  *   "下,右,左,右,左" = 0b1010 = 0x0A.
  */
 #define MXT_PROBE_STEP 30
-#define MXT_PROBE_GAP_MS 200
+#define MXT_PROBE_GAP_MS 300
 #define MXT_PROBE_START_DELAY_MS 5000
 #define MXT_PROBE_ROUND_GAP_MS 2000
 #define MXT_PROBE_ROUNDS 3
-#define MXT_PROBE_FIELDS 8
+#define MXT_PROBE_FIELDS 1
 #define MXT_PROBE_FIELD_STEPS 2
 #define MXT_PROBE_HEADER_STEPS 4
 #define MXT_PROBE_END_STEPS 3
