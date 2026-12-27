@@ -103,3 +103,12 @@ config INPUT_MICROCHIP_MAXTOUCH_CLICK_SELFTEST
       small step right and emits exactly one HID click without any finger
       contact. This separates a broken click/split chain from a touch
       signal that never reaches the MCU.
+
+config INPUT_MICROCHIP_MAXTOUCH_ANY_CONTACT_CLICK
+    bool "Emit one HID click on every contact down edge, regardless of duration"
+    depends on INPUT_MICROCHIP_MAXTOUCH
+    help
+      Bypass tap duration and drift filters: the first frame where the
+      contact state flips to down emits one short click (220 ms cooldown),
+      so even a very brief or slightly moving press produces a click.
+      Useful to prove whether the chip reports any contact at all.
