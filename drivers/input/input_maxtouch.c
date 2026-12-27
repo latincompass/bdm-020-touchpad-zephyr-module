@@ -176,40 +176,34 @@ static bool mxt_report_data(const struct device *dev) {
         data->probe_direct_seen[slot] = true;
 #endif
 #if !defined(CONFIG_INPUT_MICROCHIP_MAXTOUCH_FINGER_PROBE)
-        /* Proven xyprobe path: emit REL_X/REL_Y directly from the live
-         * coordinate snapshots at 2/3 of raw sensor counts with remainder
-         * accumulation. No contact-flag gate, no gesture layer. Module is
-         * mounted 90 degrees rotated and inverted: physical X is raw[1..2]
-         * negated, physical Y is raw[3..4] negated. */
-        bool coord_changed = (x != data->direct_last_x[slot]) ||
-                             (y != data->direct_last_y[slot]);
+        /* Live coordinate snapshots at 0x017E/0x0184; module is mounted 90
+         * degrees rotated and inverted: physical X is raw[1..2] negated,
+         * physical Y is raw[3..4] negated. */
+        uint16_t prev_x = data->direct_last_x[slot];
+        uint16_t prev_y = data->direct_last_y[slot];
+        bool coord_changed = (x != prev_x) || (y != prev_y);
         int64_t now = k_uptime_get();
         bool lift = (raw[0] & 0x80) != 0;
         bool frame_active = (raw[0] & 0x7F) != 0;
-        /* Lift-off, re-contact and click pulses reset the sensor coordinate
-         * snapshot. Never turn a coordinate reset into cursor motion; drop the
-         * baseline so the next real contact frame re-anchors cleanly. */
-        bool motion_reset = lift || (now < data->motion_mute_until_ms);
-        if (data->direct_has_last[slot]) {
-            int32_t step_dx = -((int32_t)y - (int32_t)data->direct_last_y[slot]);
-            int32_t step_dy = -((int32_t)x - (int32_t)data->direct_last_x[slot]);
-            if (step_dx > 60 || step_dx < -60 || step_dy > 60 || step_dy < -60) {
-                motion_reset = true;
-            } else if (!motion_reset) {
-                int32_t raw_dx = CLAMP(step_dx, -80, 80);
-                int32_t raw_dy = CLAMP(step_dy, -80, 80);
-                int32_t tx = raw_dx * 2 + data->rel_rem_x;
-                int32_t ty = raw_dy * 2 + data->rel_rem_y;
-                int16_t out_x = (int16_t)(tx / 3);
-                int16_t out_y = (int16_t)(ty / 3);
-                data->rel_rem_x = (int16_t)(tx - (int32_t)out_x * 3);
-                data->rel_rem_y = (int16_t)(ty - (int32_t)out_y * 3);
-                if (out_x != 0) {
-                    input_report_rel(dev, INPUT_REL_X, out_x, out_y == 0, K_NO_WAIT);
-                }
-                if (out_y != 0) {
-                    input_report_rel(dev, INPUT_REL_Y, out_y, true, K_NO_WAIT);
-                }
+        /* Proven xyprobe path: 2/3 of raw sensor counts with remainder
+         * accumulation. Only a click pulse mutes REL briefly and re-anchors
+         * the baseline so the click's sensor-coordinate reset cannot become
+         * a cursor jump. Normal sliding is never gated. */
+        bool motion_reset = (now < data->motion_mute_until_ms);
+        if (data->direct_has_last[slot] && !motion_reset) {
+            int32_t raw_dx = CLAMP(-((int32_t)y - (int32_t)data->direct_last_y[slot]), -80, 80);
+            int32_t raw_dy = CLAMP(-((int32_t)x - (int32_t)data->direct_last_x[slot]), -80, 80);
+            int32_t tx = raw_dx * 2 + data->rel_rem_x;
+            int32_t ty = raw_dy * 2 + data->rel_rem_y;
+            int16_t out_x = (int16_t)(tx / 3);
+            int16_t out_y = (int16_t)(ty / 3);
+            data->rel_rem_x = (int16_t)(tx - (int32_t)out_x * 3);
+            data->rel_rem_y = (int16_t)(ty - (int32_t)out_y * 3);
+            if (out_x != 0) {
+                input_report_rel(dev, INPUT_REL_X, out_x, out_y == 0, K_NO_WAIT);
+            }
+            if (out_y != 0) {
+                input_report_rel(dev, INPUT_REL_Y, out_y, true, K_NO_WAIT);
             }
         }
         data->direct_last_x[slot] = x;
@@ -228,7 +222,15 @@ static bool mxt_report_data(const struct device *dev) {
                 data->contact_down[slot] = true;
                 data->contact_x0[slot] = x;
                 data->contact_y0[slot] = y;
+                data->contact_travel[slot] = 0;
                 data->contact_start_ms[slot] = now;
+            } else if (data->direct_has_last[slot]) {
+                /* Accumulate travel inside the segment. A stroke chopped into
+                 * short pieces by lift/silence must not pose as several taps. */
+                uint16_t sx = x > prev_x ? x - prev_x : prev_x - x;
+                uint16_t sy = y > prev_y ? y - prev_y : prev_y - y;
+                data->contact_travel[slot] =
+                    MIN(data->contact_travel[slot] + sx + sy, 1000);
             }
             data->contact_last_ms[slot] = now;
         }
@@ -239,14 +241,30 @@ static bool mxt_report_data(const struct device *dev) {
                                                      : data->contact_x0[slot] - x;
             int32_t dy = y > data->contact_y0[slot] ? y - data->contact_y0[slot]
                                                      : data->contact_y0[slot] - y;
-            bool is_tap = (dx + dy <= 32) && (now - data->contact_start_ms[slot] <= 350);
-            if (is_tap) {
+            bool is_tap = (dx + dy <= 32) &&
+                          (data->contact_travel[slot] <= 48) &&
+                          (now - data->contact_start_ms[slot] <= 350);
+            if (!is_tap) {
+                /* Real stroke: block clicks briefly and drop any pending first
+                 * tap so stroke fragments can never pair into a double tap. */
+                data->stroke_block_until_ms = now + 200;
+                data->last_tap_ms = 0;
+            } else if (now < data->stroke_block_until_ms ||
+                       now - data->last_click_ms < 220) {
+                data->last_tap_ms = 0;
+            } else {
                 int64_t gap = data->last_tap_ms > 0 ? now - data->last_tap_ms : -1;
-                if (gap >= 20 && gap <= 450 && now - data->last_click_ms >= 220) {
+                int32_t tap_dist = (x > data->last_tap_x ? x - data->last_tap_x
+                                                          : data->last_tap_x - x) +
+                                   (y > data->last_tap_y ? y - data->last_tap_y
+                                                          : data->last_tap_y - y);
+                if (gap >= 20 && gap <= 450 && tap_dist <= 48) {
                     emit_click = true;
                     data->last_tap_ms = 0;
                 } else {
                     data->last_tap_ms = now;
+                    data->last_tap_x = x;
+                    data->last_tap_y = y;
                 }
             }
         }
@@ -274,7 +292,7 @@ static bool mxt_report_data(const struct device *dev) {
     if (emit_click) {
         mxt_emit_click(dev);
         data->last_click_ms = k_uptime_get();
-        data->motion_mute_until_ms = data->last_click_ms + 60;
+        data->motion_mute_until_ms = data->last_click_ms + 40;
         for (int slot = 0; slot < 2; slot++) {
             data->direct_has_last[slot] = false;
         }
